@@ -63,7 +63,9 @@ NetworkProxy is enabled by default. Use this Helm option to disable it during in
 --set networkProxyEnforcer.enabled=false
 ```
 
-This disables NetworkProxy in the manager and agent and removes the manager's cluster-wide Secret permissions. The manager retains access to webhook TLS Secrets in the installation namespace. If you pin image tags, use manager and agent images that support this option. Before disabling NetworkProxy on an existing installation, migrate workloads that use the proxy and delete their proxy policies while the manager can still clean up the associated Secrets.
+This disables NetworkProxy in the manager and agent and removes the manager's cluster-wide Secret permissions. The manager retains access to webhook TLS Secrets in the installation namespace. If you pin image tags, use manager and agent images that support this option.
+
+Before disabling NetworkProxy, migrate workloads that use the proxy and record the names and namespaces of the Envoy Secrets generated for their policies. Delete the policies while NetworkProxy is still enabled so the manager can finish cleaning up the Secrets. For each Secret, run `kubectl get secret "$secret_name" -n "$namespace" --ignore-not-found -o name`. Proceed with the upgrade only when each command succeeds with no output. For a cluster policy, check every namespace that held a copy.
 
 #### Enable the BehaviorModeling Mode
 This is an experimental feature. Currently, only the AppArmor and Seccomp enforcers support the BehaviorModeling mode. Please refer to the [BehaviorModeling Mode](../guides/policies_and_rules/policy_modes/behavior_modeling.md) for more details. Default: disabled.

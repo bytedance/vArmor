@@ -129,3 +129,55 @@ func TestNetworkProxyGateReconcile(t *testing.T) {
 		})
 	}
 }
+
+func TestNetworkProxyGate_ReenableWithMissingSecret(t *testing.T) {
+	previous := config.NetworkProxyEnforcerEnabled
+	t.Cleanup(func() { config.NetworkProxyEnforcerEnabled = previous })
+
+	ctx := context.Background()
+	const namespace = "workload"
+	spec := varmor.VarmorPolicySpec{
+		Target: varmor.Target{Kind: "Pod", Name: "demo"},
+		Policy: varmor.Policy{
+			Enforcer: "NetworkProxy", Mode: varmor.AlwaysAllowMode,
+			NetworkProxyConfig: &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{
+				Domains: []string{"example.test"},
+				HeaderMutations: []varmor.HeaderMutation{{Domain: "example.test", Headers: []varmor.HeaderAction{
+					{Name: "X-Test", SecretRef: &varmor.SecretKeyRef{Name: "absent", Key: "value"}},
+				}}},
+			}},
+		},
+	}
+	cr := fake.NewSimpleClientset(
+		&varmor.VarmorPolicy{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: namespace}, Spec: spec},
+		&varmor.VarmorClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "demo"}, Spec: spec},
+	).CrdV1beta1()
+	client, _ := newMITMSecretTestClient(t, namespace)
+	reg := workloadtest.NewRegistry(t)
+	pc := PolicyController{varmorInterface: cr, kubeClient: client, workloadRegistry: reg}
+	cc := ClusterPolicyController{varmorInterface: cr, kubeClient: client, workloadRegistry: reg}
+
+	for _, enabled := range []bool{false, true} {
+		config.NetworkProxyEnforcerEnabled = enabled
+		require.NoError(t, pc.syncPolicy(namespace+"/demo"))
+		require.NoError(t, cc.syncClusterPolicy("demo"))
+		vp, err := cr.VarmorPolicies(namespace).Get(ctx, "demo", metav1.GetOptions{})
+		require.NoError(t, err)
+		vcp, err := cr.VarmorClusterPolicies().Get(ctx, "demo", metav1.GetOptions{})
+		require.NoError(t, err)
+		for scope, status := range map[string]varmor.VarmorPolicyStatus{"namespace": vp.Status, "cluster": vcp.Status} {
+			require.False(t, status.Ready, scope)
+			require.Equal(t, varmor.VarmorPolicyError, status.Phase, scope)
+			require.Len(t, status.Conditions, 1, scope)
+			condition := status.Conditions[0]
+			require.Equal(t, corev1.ConditionFalse, condition.Status, scope)
+			if enabled {
+				require.Equal(t, varmor.VarmorPolicyCreated, condition.Type, scope)
+				require.Contains(t, condition.Message, "secret workload/absent not found", scope)
+			} else {
+				require.Equal(t, varmor.VarmorPolicyReady, condition.Type, scope)
+				require.Equal(t, config.NetworkProxyDisabledReason, condition.Reason, scope)
+			}
+		}
+	}
+}
