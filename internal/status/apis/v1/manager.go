@@ -620,6 +620,9 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 				break
 			}
 			err = statuscommon.UpdateArmorProfileStatus(m.varmorInterface, ap, &policyStatus, m.desiredNumber)
+			if err == statuscommon.ErrStatusTargetChanged {
+				break
+			}
 			if err != nil {
 				logger.Error(err, "UpdateArmorProfileStatus()")
 				break
@@ -649,6 +652,10 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 				}
 				vSpec = v.(*varmor.VarmorPolicy).Spec
 				vStatus = v.(*varmor.VarmorPolicy).Status
+			}
+			// The policy can be recreated between the profile write and the policy GET.
+			if owner := metav1.GetControllerOf(ap); owner != nil && owner.UID != v.(metav1.Object).GetUID() {
+				break
 			}
 			phase := varmor.VarmorPolicyProtecting
 			complete := false
@@ -689,14 +696,14 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 				vcp := v.(*varmor.VarmorClusterPolicy)
 				logger.Info("2. update VarmorClusterPolicy/status", "name", vcp.Name)
 				err = m.updateVarmorClusterPolicyStatus(vcp, ready, phase)
-				if err != nil {
+				if err != nil && err != statuscommon.ErrStatusTargetChanged {
 					logger.Error(err, "m.updateVarmorClusterPolicyStatus()")
 				}
 			} else {
 				vp := v.(*varmor.VarmorPolicy)
 				logger.Info("2. update VarmorPolicy/status", "namespace", vp.Namespace, "name", vp.Name)
 				err = m.updateVarmorPolicyStatus(vp, ready, phase)
-				if err != nil {
+				if err != nil && err != statuscommon.ErrStatusTargetChanged {
 					logger.Error(err, "m.updateVarmorPolicyStatus()")
 				}
 			}

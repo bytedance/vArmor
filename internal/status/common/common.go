@@ -3,6 +3,7 @@ package common
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -17,6 +18,9 @@ import (
 	varmorutils "github.com/bytedance/vArmor/internal/utils"
 	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
 )
+
+// ErrStatusTargetChanged stops a reconciliation whose result belongs to a previous object or spec.
+var ErrStatusTargetChanged = errors.New("status target was deleted, replaced or updated")
 
 // Once a policy is eligible again, an earlier gate denial no longer explains
 // its readiness, even if reconciliation fails before an agent can report.
@@ -45,15 +49,19 @@ func UpdateVarmorPolicyStatus(
 		Message:            message,
 	}
 
+	uid, generation := vp.UID, vp.Generation
 	regain := false
 	update := func() (err error) {
 		if regain {
 			vp, err = i.VarmorPolicies(vp.Namespace).Get(context.Background(), vp.Name, metav1.GetOptions{})
 			if err != nil {
 				if k8errors.IsNotFound(err) {
-					return nil
+					return ErrStatusTargetChanged
 				}
 				return err
+			}
+			if vp.UID != uid || vp.Generation != generation {
+				return ErrStatusTargetChanged
 			}
 		}
 
@@ -139,15 +147,19 @@ func UpdateVarmorClusterPolicyStatus(
 		Message:            message,
 	}
 
+	uid, generation := vcp.UID, vcp.Generation
 	regain := false
 	update := func() (err error) {
 		if regain {
 			vcp, err = i.VarmorClusterPolicies().Get(context.Background(), vcp.Name, metav1.GetOptions{})
 			if err != nil {
 				if k8errors.IsNotFound(err) {
-					return nil
+					return ErrStatusTargetChanged
 				}
 				return err
+			}
+			if vcp.UID != uid || vcp.Generation != generation {
+				return ErrStatusTargetChanged
 			}
 		}
 
@@ -244,15 +256,19 @@ func UpdateArmorProfileStatus(
 		}
 	}
 
+	uid, generation := ap.UID, ap.Generation
 	regain := false
 	update := func() (err error) {
 		if regain {
 			ap, err = i.ArmorProfiles(ap.Namespace).Get(context.Background(), ap.Name, metav1.GetOptions{})
 			if err != nil {
 				if k8errors.IsNotFound(err) {
-					return nil
+					return ErrStatusTargetChanged
 				}
 				return err
+			}
+			if ap.UID != uid || ap.Generation != generation {
+				return ErrStatusTargetChanged
 			}
 		}
 		// Nothing needs to be updated.
