@@ -4,6 +4,7 @@ package common
 import (
 	"context"
 	"reflect"
+	"slices"
 
 	v1 "k8s.io/api/core/v1"
 	k8errors "k8s.io/apimachinery/pkg/api/errors"
@@ -11,10 +12,19 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmortypes "github.com/bytedance/vArmor/internal/types"
 	varmorutils "github.com/bytedance/vArmor/internal/utils"
 	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
 )
+
+// Once a policy is eligible again, an earlier gate denial no longer explains
+// its readiness, even if reconciliation fails before an agent can report.
+func clearNetworkProxyDisabledCondition(status *varmor.VarmorPolicyStatus) {
+	status.Conditions = slices.DeleteFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
+		return c.Type == varmor.VarmorPolicyReady && c.Reason == varmorconfig.NetworkProxyDisabledReason
+	})
+}
 
 func UpdateVarmorPolicyStatus(
 	i varmorinterface.CrdV1beta1Interface,
@@ -45,6 +55,17 @@ func UpdateVarmorPolicyStatus(
 				}
 				return err
 			}
+		}
+
+		// Recheck the current spec on conflict retries. Only the policy controller
+		// owns Ready while NetworkProxy is disabled; stale agent reports can still arrive.
+		disabled := varmorconfig.NetworkProxyPolicyDisabled(vp.Spec.Policy.Enforcer)
+		if condType == varmor.VarmorPolicyReady {
+			if disabled != (reason == varmorconfig.NetworkProxyDisabledReason) {
+				return nil
+			}
+		} else if !disabled {
+			clearNetworkProxyDisabledCondition(&vp.Status)
 		}
 
 		// Update condition
@@ -128,6 +149,17 @@ func UpdateVarmorClusterPolicyStatus(
 				}
 				return err
 			}
+		}
+
+		// Recheck the current spec on conflict retries. Only the policy controller
+		// owns Ready while NetworkProxy is disabled; stale agent reports can still arrive.
+		disabled := varmorconfig.NetworkProxyPolicyDisabled(vcp.Spec.Policy.Enforcer)
+		if condType == varmor.VarmorPolicyReady {
+			if disabled != (reason == varmorconfig.NetworkProxyDisabledReason) {
+				return nil
+			}
+		} else if !disabled {
+			clearNetworkProxyDisabledCondition(&vcp.Status)
 		}
 
 		// Update condition

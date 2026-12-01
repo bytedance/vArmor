@@ -24,6 +24,9 @@ appArmorLsmEnforcer:
 bpfLsmEnforcer:
   enabled: false
 
+networkProxyEnforcer:
+  enabled: true
+
 behaviorModeling:
   enabled: false
 

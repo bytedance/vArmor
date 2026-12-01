@@ -147,15 +147,27 @@ func (c *ClusterPolicyController) updateVarmorClusterPolicy(oldObj, newObj inter
 	}
 }
 
+// proxyNamespaces returns the namespaces where this manager maintains per-policy Envoy Secrets.
+func (c *ClusterPolicyController) proxyNamespaces() ([]apicorev1.Namespace, error) {
+	if !varmorconfig.NetworkProxyEnforcerEnabled {
+		return nil, nil
+	}
+	namespaces, err := c.kubeClient.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return namespaces.Items, nil
+}
+
 func (c *ClusterPolicyController) handleDeleteVarmorClusterPolicy(name string) error {
 	logger := c.log.WithName("handleDeleteVarmorClusterPolicy()")
 	logger.Info("VarmorClusterPolicy", "name", name)
 
 	apName := varmorprofile.GenerateArmorProfileName(varmorconfig.Namespace, name, true)
 
-	namespaces, err := c.kubeClient.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+	namespaces, err := c.proxyNamespaces()
 	if err == nil {
-		for _, namespace := range namespaces.Items {
+		for _, namespace := range namespaces {
 			err = varmornetworkproxy.DeleteNetworkProxySecret(c.kubeClient, namespace.Name, apName)
 			if err != nil {
 				logger.Error(err, "DeleteNetworkProxySecret()")
@@ -228,9 +240,9 @@ func (c *ClusterPolicyController) handleAddVarmorClusterPolicy(vcp *varmor.Varmo
 	}
 
 	logger.Info("create Secret objects in all namespaces for the NetworkProxy enforcer if needed")
-	namespaces, err := c.kubeClient.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+	namespaces, err := c.proxyNamespaces()
 	if err == nil {
-		for _, namespace := range namespaces.Items {
+		for _, namespace := range namespaces {
 			err = varmornetworkproxy.CreateNetworkProxySecret(c.kubeClient, vcp, namespace.Name, true, logger)
 			if err != nil {
 				logger.Error(err, "CreateNetworkProxySecret()")
@@ -333,9 +345,9 @@ func (c *ClusterPolicyController) handleUpdateVarmorClusterPolicy(newVcp *varmor
 
 	// Second, update Secret objects in all namespaces for the NetworkProxy enforcer if needed
 	logger.Info("2. update Secret objects in all namespaces for the NetworkProxy enforcer if needed")
-	namespaces, err := c.kubeClient.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+	namespaces, err := c.proxyNamespaces()
 	if err == nil {
-		for _, namespace := range namespaces.Items {
+		for _, namespace := range namespaces {
 			err = varmornetworkproxy.UpdateNetworkProxySecret(c.kubeClient, newVcp, namespace.Name, true, logger)
 			if err != nil {
 				logger.Error(err, "UpdateNetworkProxySecret()")
@@ -474,6 +486,12 @@ func (c *ClusterPolicyController) syncClusterPolicy(key string) error {
 			logger.Error(err, "c.varmorInterface.VarmorClusterPolicies().Get()")
 			return err
 		}
+	}
+
+	// An existing profile may still receive agent reports after an installation disables the enforcer.
+	if varmorconfig.NetworkProxyPolicyDisabled(vcp.Spec.Policy.Enforcer) {
+		return statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, vcp, "", false, varmor.VarmorPolicyError,
+			varmor.VarmorPolicyReady, apicorev1.ConditionFalse, varmorconfig.NetworkProxyDisabledReason, varmorconfig.NetworkProxyDisabledMessage)
 	}
 
 	newPolicy := false

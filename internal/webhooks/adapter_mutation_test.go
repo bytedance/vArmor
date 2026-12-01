@@ -338,8 +338,8 @@ func TestMatchAndPatchCustom_MalformedSelectorFailsOpen(t *testing.T) {
 		Object:    runtime.RawExtension{Raw: raw},
 	}
 
-	response := ws.matchAndPatchCustom(request, "default/lower", target, logr.Discard(),
-		"default", "lower", false, varmorpolicy.AuditPolicyIdentity{})
+	response := ws.matchAndPatchCustom(request, policycacher.PolicyEntry{Target: target}, logr.Discard(),
+		"varmor-default-lower", varmorpolicy.AuditPolicyIdentity{})
 	assert.Assert(t, response == nil, "a malformed selector must fail open with no patch")
 }
 
@@ -782,7 +782,7 @@ func TestMatchAndPatch_ClusterScopedResourceGate(t *testing.T) {
 	t.Run("namespaced policy vs cluster-scoped object warns and skips", func(t *testing.T) {
 		sink := &capturingLogSink{}
 		ws := &WebhookServer{log: logr.Discard()}
-		response := ws.matchAndPatch(buildRequest(""), "default/p", target, logr.New(sink))
+		response := ws.matchAndPatch(buildRequest(""), "default/p", policycacher.PolicyEntry{Target: target}, logr.New(sink))
 		assert.Assert(t, response == nil, "the impossible cell must fail open with no patch")
 		assert.Equal(t, len(sink.infoMessages), 1)
 		assert.Assert(t, strings.Contains(sink.infoMessages[0], "VarmorClusterPolicy"))
@@ -792,7 +792,7 @@ func TestMatchAndPatch_ClusterScopedResourceGate(t *testing.T) {
 		sink := &capturingLogSink{}
 		ws := &WebhookServer{log: logr.Discard()}
 		other := varmor.Target{Kind: "SomethingElse", Name: "global"}
-		response := ws.matchAndPatch(buildRequest(""), "default/p", other, logr.New(sink))
+		response := ws.matchAndPatch(buildRequest(""), "default/p", policycacher.PolicyEntry{Target: other}, logr.New(sink))
 		assert.Assert(t, response == nil)
 		assert.Equal(t, len(sink.infoMessages), 0)
 	})
@@ -800,7 +800,7 @@ func TestMatchAndPatch_ClusterScopedResourceGate(t *testing.T) {
 	t.Run("ordinary cross-namespace skip stays silent", func(t *testing.T) {
 		sink := &capturingLogSink{}
 		ws := &WebhookServer{log: logr.Discard()}
-		response := ws.matchAndPatch(buildRequest("other-ns"), "default/p", target, logr.New(sink))
+		response := ws.matchAndPatch(buildRequest("other-ns"), "default/p", policycacher.PolicyEntry{Target: target}, logr.New(sink))
 		assert.Assert(t, response == nil)
 		assert.Equal(t, len(sink.infoMessages), 0)
 	})
@@ -810,7 +810,7 @@ func TestMatchAndPatch_ClusterScopedResourceGate(t *testing.T) {
 		// An empty registry makes the later custom dispatch miss cleanly;
 		// the assertion is that the gate neither warns nor blocks the call.
 		ws := &WebhookServer{log: logr.Discard(), registry: workloadtest.NewRegistry(t)}
-		response := ws.matchAndPatch(buildRequest(""), "cluster-p", target, logr.New(sink))
+		response := ws.matchAndPatch(buildRequest(""), "cluster-p", policycacher.PolicyEntry{Target: target}, logr.New(sink))
 		assert.Assert(t, response == nil)
 		assert.Equal(t, len(sink.infoMessages), 0)
 	})

@@ -330,6 +330,10 @@ func UpdateNetworkProxySecret(
 //	container stable across updates so that long-lived TLS connections and
 //	HTTP client caches do not see the trust store churn unnecessarily.
 func GenerateEnvoySecret(kubeClient *kubernetes.Clientset, obj interface{}, namespace string, clusterScope bool) (secret *v1.Secret, err error) {
+	if !varmorconfig.NetworkProxyEnforcerEnabled {
+		return nil, nil
+	}
+
 	var name string
 	var lds, cds string
 	var labels map[string]string

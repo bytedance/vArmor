@@ -36,6 +36,7 @@ import (
 	// informers "k8s.io/client-go/informers/core/v1"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmornetworkproxy "github.com/bytedance/vArmor/internal/networkproxy"
 	varmorprofile "github.com/bytedance/vArmor/internal/profile"
 	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
@@ -157,10 +158,12 @@ func (c *PolicyController) handleDeleteVarmorPolicy(namespace, name string) erro
 
 	apName := varmorprofile.GenerateArmorProfileName(namespace, name, false)
 
-	logger.Info("remove the finalizers of network proxy Secret object if needed")
-	err := varmornetworkproxy.RemoveNetworkProxySecretFinalizers(c.kubeClient, namespace, apName)
-	if err != nil {
-		logger.Error(err, "failed to remove the finalizers of network proxy Secret object")
+	if varmorconfig.NetworkProxyEnforcerEnabled {
+		logger.Info("remove the finalizers of network proxy Secret object if needed")
+		err := varmornetworkproxy.RemoveNetworkProxySecretFinalizers(c.kubeClient, namespace, apName)
+		if err != nil {
+			logger.Error(err, "failed to remove the finalizers of network proxy Secret object")
+		}
 	}
 
 	logger.Info("retrieve ArmorProfile", "namespace", namespace, "name", apName)
@@ -465,6 +468,12 @@ func (c *PolicyController) syncPolicy(key string) error {
 			logger.Error(err, "c.varmorInterface.VarmorPolicies().Get()")
 			return err
 		}
+	}
+
+	// An existing profile may still receive agent reports after an installation disables the enforcer.
+	if varmorconfig.NetworkProxyPolicyDisabled(vp.Spec.Policy.Enforcer) {
+		return statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, vp, "", false, varmor.VarmorPolicyError,
+			varmor.VarmorPolicyReady, apicorev1.ConditionFalse, varmorconfig.NetworkProxyDisabledReason, varmorconfig.NetworkProxyDisabledMessage)
 	}
 
 	newPolicy := false

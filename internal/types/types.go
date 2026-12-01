@@ -119,6 +119,14 @@ func GetEnforcerType(enforcer string) Enforcer {
 	return parsed
 }
 
+// RetainsRequiredEnforcers reports whether next keeps every enforcer in previous
+// that requires policy recreation to remove. BPF can be removed while adding another enforcer.
+func RetainsRequiredEnforcers(previous, next Enforcer) bool {
+	const nonRemovable = AppArmor | Seccomp | NetworkProxy
+	removed := previous &^ next
+	return removed&nonRemovable == 0
+}
+
 // Pod saves the rule for matching the traffic of pods
 type Pod struct {
 	Mode        uint32

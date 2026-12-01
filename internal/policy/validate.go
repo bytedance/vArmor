@@ -67,6 +67,10 @@ func ValidateAddPolicy(policy interface{}, behaviorModelingEnabled bool, registr
 		return false, "The enforcer field contains an unsupported or malformed value."
 	}
 
+	if varmorconfig.NetworkProxyPolicyDisabled(spec.Policy.Enforcer) {
+		return false, varmorconfig.NetworkProxyDisabledMessage
+	}
+
 	// Built-in kinds keep their hard-coded check and never consult the
 	// custom-only registry. Any other Kind must have a registered adapter;
 	// a miss means it is unknown to this binary. Target.Kind has no version,
@@ -192,6 +196,10 @@ func ValidateUpdatePolicy(policy interface{}, oldEnforcer string, oldTarget varm
 		return false, "The enforcer field contains an unsupported or malformed value."
 	}
 
+	if varmorconfig.NetworkProxyPolicyDisabled(newSpec.Policy.Enforcer) {
+		return false, varmorconfig.NetworkProxyDisabledMessage
+	}
+
 	oldEnforcers := varmortypes.GetEnforcerType(oldEnforcer)
 
 	// Disallow modifying the target field of a policy.
@@ -225,10 +233,7 @@ func ValidateUpdatePolicy(policy interface{}, oldEnforcer string, oldTarget varm
 		return false, "Modifying the enforcer field of a policy is not allowed when behavior modeling is still incomplete."
 	}
 
-	// Only BPF supports safe dynamic removal; other enforcers require policy recreation.
-	removedEnforcers := oldEnforcers &^ newEnforcers
-	nonRemovableEnforcers := varmortypes.AppArmor | varmortypes.Seccomp | varmortypes.NetworkProxy
-	if removedEnforcers&nonRemovableEnforcers != 0 {
+	if !varmortypes.RetainsRequiredEnforcers(oldEnforcers, newEnforcers) {
 		return false, "Modifying a policy to remove the AppArmor, Seccomp, or NetworkProxy enforcer is not allowed. To remove them, you need to recreate the policy object."
 	}
 

@@ -29,7 +29,7 @@ import (
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmorpolicy "github.com/bytedance/vArmor/internal/policy"
-	varmorprofile "github.com/bytedance/vArmor/internal/profile"
+	"github.com/bytedance/vArmor/internal/policycacher"
 	varmortypes "github.com/bytedance/vArmor/internal/types"
 	"github.com/bytedance/vArmor/pkg/workload"
 )
@@ -45,13 +45,12 @@ import (
 // counted, since no adapter was dispatched.
 func (ws *WebhookServer) matchAndPatchCustom(
 	request *admissionv1.AdmissionRequest,
-	key string,
-	target varmor.Target,
+	entry policycacher.PolicyEntry,
 	logger logr.Logger,
-	policyNamespace, policyName string,
-	clusterScope bool,
+	apName string,
 	policyIdentity varmorpolicy.AuditPolicyIdentity,
 ) *admissionv1.AdmissionResponse {
+	target := entry.Target
 	// Routing on the full GVK (including version) lets per-version adapters
 	// of one Kind be selected independently. A miss means this exact
 	// group/version/kind is unknown to this binary.
@@ -65,16 +64,6 @@ func (ws *WebhookServer) matchAndPatchCustom(
 	if target.Name != "" && target.Name != request.Name {
 		ws.recordAdapterDispatch(a.Name(), dispatchResultNotSelected)
 		return nil
-	}
-
-	enforcer := ""
-	var mode varmor.VarmorPolicyMode
-	var networkProxyConfig *varmor.NetworkProxyConfig
-	if clusterScope {
-		enforcer, mode, networkProxyConfig = ws.policyCacher.GetClusterPolicyEntry(key)
-		policyNamespace = varmorconfig.Namespace
-	} else {
-		enforcer, mode, networkProxyConfig = ws.policyCacher.GetPolicyEntry(key)
 	}
 
 	obj, err := deserializeCustomWorkload(request, a)
@@ -103,9 +92,8 @@ func (ws *WebhookServer) matchAndPatchCustom(
 		return nil
 	}
 
-	apName := varmorprofile.GenerateArmorProfileName(policyNamespace, policyName, clusterScope)
 	logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-	patch, err := buildCustomPatch(obj, a, enforcer, mode, target, networkProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+	patch, err := buildCustomPatch(obj, a, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 	if err != nil {
 		logger.Error(err, "buildCustomPatch()")
 		ws.recordAdapterDispatch(a.Name(), dispatchResultTemplateExtractError)
