@@ -309,15 +309,14 @@ func UpdateArmorProfileModelStatus(
 	}
 
 	if reflect.DeepEqual(apm.Status.Conditions, conditions) &&
-		apm.Status.CompletedNumber == modelingStatus.CompletedNumber {
+		apm.Status.CompletedNumber == modelingStatus.CompletedNumber &&
+		apm.Status.DesiredNumber == desiredNumber && apm.Status.Ready == complete {
 		return nil
 	}
 
 	apm.Status.DesiredNumber = desiredNumber
 	apm.Status.CompletedNumber = modelingStatus.CompletedNumber
-	if complete {
-		apm.Status.Ready = true
-	}
+	apm.Status.Ready = complete
 	if len(conditions) > 0 {
 		apm.Status.Conditions = conditions
 	} else {

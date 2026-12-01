@@ -56,22 +56,19 @@ func RetrieveArmorProfileModel(
 	// Load behavior data and profile of the ArmorProfileModel object from the local file
 	if apm.StorageType != varmor.StorageTypeCRDInternal {
 		if strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
-			logger.Error(fmt.Errorf("invalid file name"), "Invalid file name: "+name)
-			return apm, nil
+			return nil, fmt.Errorf("invalid model file name %q", name)
 		}
 
 		fileName := path.Join(varmorconfig.ArmorProfileModelDataDirectory, name)
 		data, err := os.ReadFile(fileName)
 		if err != nil {
-			logger.Error(err, "Read "+fileName+" failed")
-			return apm, nil
+			return nil, fmt.Errorf("read model %s: %w", fileName, err)
 		}
 
 		a := varmor.ArmorProfileModel{}
 		err = json.Unmarshal(data, &a)
 		if err != nil {
-			logger.Error(err, "Unmarshal "+fileName+" failed")
-			return apm, nil
+			return nil, fmt.Errorf("decode model %s: %w", fileName, err)
 		}
 		apm.Data = a.Data
 	}
@@ -132,24 +129,33 @@ func PersistArmorProfileModel(varmorInterface varmorinterface.CrdV1beta1Interfac
 	logger.Info("Persist the data into a local file because the data is too large to store into an ArmorProfileModel object",
 		"namespace", apm.Namespace, "name", apm.Name, "path", fileName)
 	jsonData, err := json.MarshalIndent(apm, "", "  ")
-	if err == nil {
-		err = os.WriteFile(fileName, jsonData, 0600)
-		if err != nil {
-			logger.Error(err, "unable persist the behavior data into the local file")
-		}
-	} else {
-		logger.Error(err, "unable marshal the ArmorProfileModel object")
+	if err != nil {
+		return nil, err
+	}
+	// Readers must always see a complete model, including after a short write or a full disk.
+	file, err := os.CreateTemp(varmorconfig.ArmorProfileModelDataDirectory, ".model-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Name())
+	if _, err := file.Write(jsonData); err != nil {
+		file.Close()
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(file.Name(), fileName); err != nil {
+		return nil, err
 	}
 
-	// Cache behavior data
-	data := apm.Data
-
-	// Update the ArmorProfileModel object without behavior data and profiles
-	apm.Data = varmor.ArmorProfileModelData{}
-	apm.StorageType = varmor.StorageTypeLocalDisk
-	a, err := UpdateArmorProfileModel(varmorInterface, apm)
-
-	// Recover behavior data and profiles
-	a.Data = data
-	return a, err
+	metadata := *apm
+	metadata.Data = varmor.ArmorProfileModelData{}
+	metadata.StorageType = varmor.StorageTypeLocalDisk
+	saved, err := UpdateArmorProfileModel(varmorInterface, &metadata)
+	if err != nil {
+		return nil, err
+	}
+	saved.Data = apm.Data
+	return saved, nil
 }

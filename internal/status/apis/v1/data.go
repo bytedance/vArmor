@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -43,44 +44,92 @@ func (m *StatusManager) Data(c *gin.Context) {
 		return
 	}
 
+	if key, err := generateModelingStatusKey(&data); err == nil {
+		m.assignModelingRound(key, &data)
+	}
 	logger.V(2).Info("enqueue dynamicResult from agent")
 	m.dataQueue.Add(data)
 
 	c.Status(http.StatusOK)
 }
 
-// updateModelingStatus update StatusManager.modelingStatuses[statusKey] with behaviorData which comes from agent.
-// Unlike updatePolicyStatus(), behavioral modeling is an asynchronous operation
-// so that state transitions do not need to be considered.
-func (m *StatusManager) updateModelingStatus(statusKey string, behaviorData *varmortypes.BehaviorData) error {
+func (m *StatusManager) assignModelingRound(key string, report *varmortypes.BehaviorData) {
 	m.modelingStatusesLock.Lock()
 	defer m.modelingStatusesLock.Unlock()
-
-	if behaviorData.Status != varmortypes.Failed && behaviorData.Status != varmortypes.Succeeded {
-		return fmt.Errorf("behaviorData.Status is illegal")
+	status := m.modelingStatuses[key]
+	if status.Round == 0 {
+		m.nextModelingRound++
+		status.Round = m.nextModelingRound
+		m.modelingStatuses[key] = status
 	}
+	report.ManagerRound = status.Round
+}
 
-	var modelingStatus varmortypes.ModelingStatus
-
-	if _, ok := m.modelingStatuses[statusKey]; !ok {
-		modelingStatus.CompletedNumber = 0
-		modelingStatus.FailedNumber = 0
-		modelingStatus.NodeMessages = make(map[string]string, m.desiredNumber)
-		m.modelingStatuses[statusKey] = modelingStatus
+// recordModelingReport moves a node between the success and failure counts.
+func recordModelingReport(status *varmortypes.ModelingStatus, report *varmortypes.BehaviorData) error {
+	if report.Status != varmortypes.Succeeded && report.Status != varmortypes.Failed {
+		return fmt.Errorf("invalid modeling status %q", report.Status)
 	}
-
-	modelingStatus = m.modelingStatuses[statusKey]
-	switch behaviorData.Status {
-	case varmortypes.Failed:
-		modelingStatus.FailedNumber += 1
-		modelingStatus.NodeMessages[behaviorData.NodeName] = behaviorData.Message
-	case varmortypes.Succeeded:
-		modelingStatus.CompletedNumber += 1
-		modelingStatus.NodeMessages[behaviorData.NodeName] = string(varmor.ArmorProfileModelReady)
+	if status.NodeMessages == nil {
+		status.NodeMessages = make(map[string]string)
 	}
+	ready := string(varmor.ArmorProfileModelReady)
+	previous, seen := status.NodeMessages[report.NodeName]
+	if seen {
+		if previous == ready {
+			status.CompletedNumber--
+		} else {
+			status.FailedNumber--
+		}
+	}
+	if report.Status == varmortypes.Succeeded {
+		status.CompletedNumber++
+		status.NodeMessages[report.NodeName] = ready
+	} else {
+		status.FailedNumber++
+		message := report.Message
+		if message == ready {
+			message = "modeling failed: " + message
+		}
+		status.NodeMessages[report.NodeName] = message
+	}
+	return nil
+}
 
-	m.modelingStatuses[statusKey] = modelingStatus
+// projectModelingReport computes the next status without exposing unpublished completion to reconcileStatus.
+func (m *StatusManager) projectModelingReport(key string, report *varmortypes.BehaviorData) (varmortypes.ModelingStatus, error) {
+	m.modelingStatusesLock.Lock()
+	defer m.modelingStatusesLock.Unlock()
+	current, ok := m.modelingStatuses[key]
+	if report.ManagerRound != 0 && (!ok || current.Round != report.ManagerRound) {
+		return current, nil
+	}
+	if !ok {
+		m.modelingStatuses[key] = current
+	}
+	next := current
+	next.NodeMessages = make(map[string]string, current.FailedNumber+1)
+	if current.FailedNumber > 0 {
+		for node, message := range current.NodeMessages {
+			if message != string(varmor.ArmorProfileModelReady) {
+				next.NodeMessages[node] = message
+			}
+		}
+	}
+	if message, ok := current.NodeMessages[report.NodeName]; ok {
+		next.NodeMessages[report.NodeName] = message
+	}
+	err := recordModelingReport(&next, report)
+	return next, err
+}
 
+// updateModelingStatus commits a report to the live node cache. The caller holds modelingStatusesLock.
+func (m *StatusManager) updateModelingStatus(key string, report *varmortypes.BehaviorData) error {
+	status := m.modelingStatuses[key]
+	if err := recordModelingReport(&status, report); err != nil {
+		return err
+	}
+	m.modelingStatuses[key] = status
 	return nil
 }
 
@@ -95,6 +144,22 @@ func (m *StatusManager) syncData(behaviorData varmortypes.BehaviorData) error {
 	}()
 
 	logger.Info("1. sync behavior data from agent", "profile", behaviorData.ProfileName, "node", behaviorData.NodeName)
+
+	// Capture the round before storage I/O so a reset invalidates this projection.
+	statusKey, err := generateModelingStatusKey(&behaviorData)
+	if err != nil {
+		logger.Error(err, "generatemodelingStatusKey()", "behavior data", behaviorData)
+		return nil
+	}
+	modelingStatus, err := m.projectModelingReport(statusKey, &behaviorData)
+	if err != nil {
+		logger.Error(err, "projectModelingReport()")
+		return nil
+	}
+
+	if behaviorData.ManagerRound != 0 && modelingStatus.Round != behaviorData.ManagerRound {
+		return nil // The policy was deleted or its modeling round was reset while this item was queued.
+	}
 
 	// Merge the behavior data into the ArmorProfileModel objet
 	apm, err := varmorapm.RetrieveArmorProfileModel(m.varmorInterface, behaviorData.Namespace, behaviorData.ProfileName, true, logger)
@@ -113,29 +178,15 @@ func (m *StatusManager) syncData(behaviorData varmortypes.BehaviorData) error {
 		logger.Info("2. update new behavior data to ArmorProfileModel", "namespace", behaviorData.Namespace, "name", behaviorData.ProfileName)
 		apm, err = varmorapm.PersistArmorProfileModel(m.varmorInterface, apm, logger)
 		if err != nil {
-			logger.Error(err, "varmorapm.PersistArmorProfileModel()")
+			return fmt.Errorf("persist behavior model: %w", err)
 		}
 	}
 
-	// Update the modeling status cache
-	statusKey, err := generateModelingStatusKey(&behaviorData)
-	if err != nil {
-		logger.Error(err, "generatemodelingStatusKey()", "behavior data", behaviorData)
-		return nil
-	}
-	err = m.updateModelingStatus(statusKey, &behaviorData)
-	if err != nil {
-		logger.Error(err, "updateModelingStatus()")
-		return nil
-	}
-	modelingStatus := m.modelingStatuses[statusKey]
-	logger.Info("3. modeling status cache updated", "key", statusKey, "value", modelingStatus, "desired number", m.desiredNumber)
+	desired := atomic.LoadInt32(&m.desiredNumber)
+	complete := modelingStatus.CompletedNumber >= desired && modelingStatus.FailedNumber == 0
 
-	complete := false
-
-	// Build profiles and update ArmorProfile for the BehaviorModeling mode.
-	if modelingStatus.CompletedNumber >= m.desiredNumber {
-		complete = true
+	if complete {
+		oldProfile := apm.Data.Profile.DeepCopy()
 
 		logger.Info("3.1. all modeller completed")
 
@@ -162,22 +213,48 @@ func (m *StatusManager) syncData(behaviorData varmortypes.BehaviorData) error {
 		// Update ArmorProfileModel object
 		logger.Info("3.2. update profile to ArmorProfileModel", "namespace", behaviorData.Namespace, "name", behaviorData.ProfileName)
 		apm.Data.Profile.Name = behaviorData.ProfileName
-		apm, err = varmorapm.PersistArmorProfileModel(m.varmorInterface, apm, logger)
-		if err != nil {
-			logger.Error(err, "varmorapm.PersistArmorProfileModel()")
+		profileChanged := !reflect.DeepEqual(oldProfile, &apm.Data.Profile)
+		if profileChanged {
+			apm, err = varmorapm.PersistArmorProfileModel(m.varmorInterface, apm, logger)
+			if err != nil {
+				return fmt.Errorf("persist final profile: %w", err)
+			}
 		}
+	}
 
-		logger.Info("3.3. send signal to UpdateModeCh", "status key", statusKey)
-		m.UpdateModeCh <- statusKey
+	// A reset or deletion while the model was being saved invalidates this round.
+	m.modelingStatusesLock.RLock()
+	active, ok := m.modelingStatuses[statusKey]
+	m.modelingStatusesLock.RUnlock()
+	if !ok || active.Round != modelingStatus.Round {
+		return nil
 	}
 
 	// Update ArmorProfileModel/status
 	logger.Info("4. update ArmorProfileModel/status", "namespace", behaviorData.Namespace, "name", behaviorData.ProfileName)
 	// Set the data to empty before updating the status in case the data exceeds the limit.
 	apm.Data = varmor.ArmorProfileModelData{}
-	err = statuscommon.UpdateArmorProfileModelStatus(m.varmorInterface, apm, &modelingStatus, m.desiredNumber, complete)
+	err = statuscommon.UpdateArmorProfileModelStatus(m.varmorInterface, apm, &modelingStatus, desired, complete)
 	if err != nil {
-		logger.Error(err, "UpdateArmorProfileModelStatus()")
+		return fmt.Errorf("persist model status: %w", err)
+	}
+
+	m.modelingStatusesLock.Lock()
+	current, exists := m.modelingStatuses[statusKey]
+	if !exists || current.Round != modelingStatus.Round {
+		m.modelingStatusesLock.Unlock()
+		return nil
+	}
+	publishProfile := complete && !current.ModeSwitchRequested
+	current.ModeSwitchRequested = complete
+	m.modelingStatuses[statusKey] = current
+	err = m.updateModelingStatus(statusKey, &behaviorData)
+	m.modelingStatusesLock.Unlock()
+	if err != nil {
+		return err
+	}
+	if publishProfile {
+		m.UpdateModeCh <- statusKey
 	}
 
 	return nil
