@@ -25,6 +25,7 @@ rules:
   - get
   - patch
   - update
+{{- if eq (include "varmor.networkProxyEnforcerEnabled" .) "true" }}
 - apiGroups:
   - ""
   resources:
@@ -34,6 +35,7 @@ rules:
   - create
   - delete
   - update
+{{- end }}
 - apiGroups:
   - ""
   resources:

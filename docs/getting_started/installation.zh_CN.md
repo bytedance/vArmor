@@ -50,6 +50,16 @@ helm install varmor varmor-0.10.7.tgz \
 --set bpfLsmEnforcer.enabled=true
 ```
 
+#### 关闭 NetworkProxy enforcer
+
+NetworkProxy 默认开启。安装或升级时可通过以下 Helm 选项关闭。
+
+```bash
+--set networkProxyEnforcer.enabled=false
+```
+
+此选项会关闭 manager 和 agent 的 NetworkProxy 功能，并移除 manager 对整个集群 Secret 的访问权限。manager 仍可访问安装命名空间中的 webhook TLS Secret。如果固定了镜像标签，请确认 manager 和 agent 镜像都支持此选项。在已有集群中关闭前，请先迁移使用代理的工作负载，并在 manager 仍有权限清理关联 Secret 时删除对应的代理策略。
+
 #### 开启 BehaviorModeling 模式
 这是一个实验性质的功能。当前只有 AppArmor 和 Seccomp enforcer 支持 BehaviorModeling 模式。请参考  [BehaviorModeling Mode](../guides/policies_and_rules/policy_modes/behavior_modeling.zh_CN.md) 了解更多细节。默认值：关闭。
 

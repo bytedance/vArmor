@@ -55,6 +55,16 @@ The BPF enforcer can be enabled when the system supports BPF LSM. Default: disab
 --set bpfLsmEnforcer.enabled=true
 ```
 
+#### Disable the NetworkProxy Enforcer
+
+NetworkProxy is enabled by default. Use this Helm option to disable it during installation or upgrade.
+
+```bash
+--set networkProxyEnforcer.enabled=false
+```
+
+This disables NetworkProxy in the manager and agent and removes the manager's cluster-wide Secret permissions. The manager retains access to webhook TLS Secrets in the installation namespace. If you pin image tags, use manager and agent images that support this option. Before disabling NetworkProxy on an existing installation, migrate workloads that use the proxy and delete their proxy policies while the manager can still clean up the associated Secrets.
+
 #### Enable the BehaviorModeling Mode
 This is an experimental feature. Currently, only the AppArmor and Seccomp enforcers support the BehaviorModeling mode. Please refer to the [BehaviorModeling Mode](../guides/policies_and_rules/policy_modes/behavior_modeling.md) for more details. Default: disabled.
 
