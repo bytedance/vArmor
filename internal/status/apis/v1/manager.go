@@ -423,6 +423,25 @@ func (m *StatusManager) updateAllCRStatus(logger logr.Logger) {
 	}
 }
 
+// policyStatusSnapshot captures counters and the per-node failures used in the same API write.
+func (m *StatusManager) policyStatusSnapshot(key string) (varmortypes.PolicyStatus, bool) {
+	m.policyStatusesLock.RLock()
+	defer m.policyStatusesLock.RUnlock()
+
+	status, ok := m.policyStatuses[key]
+	messages := status.NodeMessages
+	status.NodeMessages = nil
+	if status.FailedNumber > 0 {
+		status.NodeMessages = make(map[string]string, status.FailedNumber)
+		for node, message := range messages {
+			if message != string(varmor.ArmorProfileReady) {
+				status.NodeMessages[node] = message
+			}
+		}
+	}
+	return status, ok
+}
+
 // reconcileStatus handles status update events in a loop to reconcile the status of all CRD objects
 func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 	logger := m.log.WithName("reconcileStatus")
@@ -473,9 +492,7 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 		case statusKey := <-m.UpdateStatusCh:
 			logger.V(2).Info("Update the specified object status", "key", statusKey)
 
-			m.policyStatusesLock.RLock()
-			policyStatus, ok := m.policyStatuses[statusKey]
-			m.policyStatusesLock.RUnlock()
+			policyStatus, ok := m.policyStatusSnapshot(statusKey)
 			if !ok {
 				logger.Error(fmt.Errorf("m.policyStatuses[%s] doesn't exist", statusKey), "fatal error")
 				break
