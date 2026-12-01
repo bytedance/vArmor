@@ -256,9 +256,13 @@ func NewAgent(
 	}
 
 	// Create an auditor to audit violation and behavior events for AppArmor, Seccomp and BPF enforcers
+	alsSocketPath := varmorconfig.AuditNetworkProxySocketPath
+	if !varmorconfig.NetworkProxyEnforcerEnabled {
+		alsSocketPath = ""
+	}
 	agent.auditor, err = varmorauditor.NewAuditor(agent.nodeName,
 		agent.appArmorSupported, agent.bpfLsmSupported, agent.enableBehaviorModeling,
-		auditLogPaths, varmorconfig.AuditNetworkProxySocketPath, varmorconfig.AuditEventMetadata, log.WithName("AUDITOR"))
+		auditLogPaths, alsSocketPath, varmorconfig.AuditEventMetadata, log.WithName("AUDITOR"))
 	if err != nil {
 		return nil, err
 	}

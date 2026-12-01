@@ -16,20 +16,29 @@
 package policycacher
 
 import (
+	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/retry"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
+	varmorprofile "github.com/bytedance/vArmor/internal/profile"
 	varmortypes "github.com/bytedance/vArmor/internal/types"
+	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
 	varmorinformer "github.com/bytedance/vArmor/pkg/client/informers/externalversions/varmor/v1beta1"
 	varmorlister "github.com/bytedance/vArmor/pkg/client/listers/varmor/v1beta1"
 )
 
 type PolicyCacher struct {
+	profiles                 varmorinterface.ArmorProfilesGetter
 	mutex                    sync.RWMutex
 	vcpInformer              varmorinformer.VarmorClusterPolicyInformer
 	vcpLister                varmorlister.VarmorClusterPolicyLister
@@ -45,15 +54,20 @@ type PolicyCacher struct {
 	PolicyEnforcer           map[string]string
 	PolicyMode               map[string]varmor.VarmorPolicyMode
 	PolicyProxyConfig        map[string]*varmor.NetworkProxyConfig
-	log                      logr.Logger
+	// Before a disabled update, remember the active enforcer for validating recovery.
+	// Informer keys are "namespace/name" for policies and "name" for cluster policies.
+	enforcerBeforeDisable map[string]string
+	log                   logr.Logger
 }
 
 func NewPolicyCacher(
+	profiles varmorinterface.ArmorProfilesGetter,
 	vcpInformer varmorinformer.VarmorClusterPolicyInformer,
 	vpInformer varmorinformer.VarmorPolicyInformer,
 	log logr.Logger) (*PolicyCacher, error) {
 
 	cacher := PolicyCacher{
+		profiles:                 profiles,
 		vcpInformer:              vcpInformer,
 		vcpLister:                vcpInformer.Lister(),
 		vcpInformerSynced:        vcpInformer.Informer().HasSynced,
@@ -68,6 +82,7 @@ func NewPolicyCacher(
 		PolicyEnforcer:           make(map[string]string),
 		PolicyMode:               make(map[string]varmor.VarmorPolicyMode),
 		PolicyProxyConfig:        make(map[string]*varmor.NetworkProxyConfig),
+		enforcerBeforeDisable:    make(map[string]string),
 		log:                      log,
 	}
 
@@ -85,6 +100,7 @@ func (c *PolicyCacher) addVarmorClusterPolicy(obj interface{}) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	c.ClusterPolicyTargets[key] = vcp.Spec.DeepCopy().Target
+	delete(c.enforcerBeforeDisable, key)
 	c.ClusterPolicyEnforcer[key] = vcp.Spec.Policy.Enforcer
 	c.ClusterPolicyMode[key] = vcp.Spec.Policy.Mode
 	c.ClusterPolicyProxyConfig[key] = vcp.Spec.Policy.DeepCopy().NetworkProxyConfig
@@ -93,22 +109,25 @@ func (c *PolicyCacher) addVarmorClusterPolicy(obj interface{}) {
 func (c *PolicyCacher) updateVarmorClusterPolicy(oldObj, newObj interface{}) {
 	logger := c.log.WithName("updateVarmorClusterPolicy()")
 	vcp := newObj.(*varmor.VarmorClusterPolicy)
+	// A relist can report a replacement under the same key as an update.
+	if oldObj.(*varmor.VarmorClusterPolicy).UID != vcp.UID {
+		c.addVarmorClusterPolicy(vcp)
+		return
+	}
 	key, err := cache.MetaNamespaceKeyFunc(vcp)
 	if err != nil {
 		logger.Error(err, "cache.MetaNamespaceKeyFunc()")
 		return
 	}
+	if err := c.restoreEnforcerBeforeDisable(c.ClusterPolicyEnforcer, key, vcp, vcp.Spec.Policy.Enforcer); err != nil {
+		logger.Error(err, "failed to recover enforcer from ArmorProfile", "policy", key)
+		return
+	}
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	// Don't update the enforcer if the activated AppArmor or Seccomp enforcer was removed.
-	if e, ok := c.ClusterPolicyEnforcer[key]; ok {
-		oldEnforcers := varmortypes.GetEnforcerType(e)
-		newEnforcers := varmortypes.GetEnforcerType(vcp.Spec.Policy.Enforcer)
-		if (newEnforcers&oldEnforcers != oldEnforcers) && (newEnforcers|varmortypes.BPF != oldEnforcers) {
-			return
-		}
+	if !c.updateEnforcer(c.ClusterPolicyEnforcer, key, vcp.Spec.Policy.Enforcer) {
+		return
 	}
-	c.ClusterPolicyEnforcer[key] = vcp.Spec.Policy.Enforcer
 	c.ClusterPolicyMode[key] = vcp.Spec.Policy.Mode
 	// Handle nil transitions explicitly, then update only mutable proxy
 	// config fields (MITM, Resources). ProxyUID, ProxyPort, ProxyAdminPort
@@ -139,6 +158,7 @@ func (c *PolicyCacher) deleteVarmorClusterPolicy(obj interface{}) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	delete(c.ClusterPolicyTargets, key)
+	delete(c.enforcerBeforeDisable, key)
 	delete(c.ClusterPolicyEnforcer, key)
 	delete(c.ClusterPolicyMode, key)
 	delete(c.ClusterPolicyProxyConfig, key)
@@ -155,6 +175,7 @@ func (c *PolicyCacher) addVarmorPolicy(obj interface{}) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	c.PolicyTargets[key] = vp.Spec.DeepCopy().Target
+	delete(c.enforcerBeforeDisable, key)
 	c.PolicyEnforcer[key] = vp.Spec.Policy.Enforcer
 	c.PolicyMode[key] = vp.Spec.Policy.Mode
 	c.PolicyProxyConfig[key] = vp.Spec.Policy.DeepCopy().NetworkProxyConfig
@@ -163,22 +184,25 @@ func (c *PolicyCacher) addVarmorPolicy(obj interface{}) {
 func (c *PolicyCacher) updateVarmorPolicy(oldObj, newObj interface{}) {
 	logger := c.log.WithName("updateVarmorPolicy()")
 	vp := newObj.(*varmor.VarmorPolicy)
+	// A relist can report a replacement under the same key as an update.
+	if oldObj.(*varmor.VarmorPolicy).UID != vp.UID {
+		c.addVarmorPolicy(vp)
+		return
+	}
 	key, err := cache.MetaNamespaceKeyFunc(vp)
 	if err != nil {
 		logger.Error(err, "cache.MetaNamespaceKeyFunc()")
 		return
 	}
+	if err := c.restoreEnforcerBeforeDisable(c.PolicyEnforcer, key, vp, vp.Spec.Policy.Enforcer); err != nil {
+		logger.Error(err, "failed to recover enforcer from ArmorProfile", "policy", key)
+		return
+	}
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	// Don't update the enforcer if the activated AppArmor or Seccomp enforcer was removed.
-	if e, ok := c.PolicyEnforcer[key]; ok {
-		oldEnforcers := varmortypes.GetEnforcerType(e)
-		newEnforcers := varmortypes.GetEnforcerType(vp.Spec.Policy.Enforcer)
-		if (newEnforcers&oldEnforcers != oldEnforcers) && (newEnforcers|varmortypes.BPF != oldEnforcers) {
-			return
-		}
+	if !c.updateEnforcer(c.PolicyEnforcer, key, vp.Spec.Policy.Enforcer) {
+		return
 	}
-	c.PolicyEnforcer[key] = vp.Spec.Policy.Enforcer
 	c.PolicyMode[key] = vp.Spec.Policy.Mode
 	// Handle nil transitions explicitly, then update only mutable proxy
 	// config fields (MITM, Resources). ProxyUID, ProxyPort, ProxyAdminPort
@@ -208,9 +232,87 @@ func (c *PolicyCacher) deleteVarmorPolicy(obj interface{}) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	delete(c.PolicyTargets, key)
+	delete(c.enforcerBeforeDisable, key)
 	delete(c.PolicyEnforcer, key)
 	delete(c.PolicyMode, key)
 	delete(c.PolicyProxyConfig, key)
+}
+
+// restoreEnforcerBeforeDisable recovers a cold cache's baseline before a disabled
+// policy becomes eligible for matching. Each informer delivers events in order
+// to its handler, so the same policy cannot change in the cache during the GET.
+func (c *PolicyCacher) restoreEnforcerBeforeDisable(enforcers map[string]string, key string, policy metav1.Object, candidate string) error {
+	if varmorconfig.NetworkProxyEnforcerEnabled {
+		return nil
+	}
+	c.mutex.RLock()
+	current := enforcers[key]
+	_, known := c.enforcerBeforeDisable[key]
+	c.mutex.RUnlock()
+	if known || !varmorconfig.NetworkProxyPolicyDisabled(current) || varmorconfig.NetworkProxyPolicyDisabled(candidate) {
+		return nil
+	}
+
+	namespace := policy.GetNamespace()
+	clusterScope := namespace == ""
+	if clusterScope {
+		namespace = varmorconfig.Namespace
+	}
+	name := varmorprofile.GenerateArmorProfileName(namespace, policy.GetName(), clusterScope)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var ap *varmor.ArmorProfile
+	err := retry.OnError(retry.DefaultBackoff, func(err error) bool {
+		return ctx.Err() == nil && !apierrors.IsNotFound(err)
+	}, func() error {
+		var err error
+		ap, err = c.profiles.ArmorProfiles(namespace).Get(ctx, name, metav1.GetOptions{})
+		return err
+	})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		// Keep the entry disabled. The next policy update or informer resync retries.
+		return err
+	}
+	// Match the policy controller's ownership check so a recreated policy
+	// cannot inherit a previous owner's enforcer.
+	if len(ap.OwnerReferences) == 1 && ap.OwnerReferences[0].UID == policy.GetUID() {
+		c.mutex.Lock()
+		c.enforcerBeforeDisable[key] = ap.Spec.Profile.Enforcer
+		c.mutex.Unlock()
+	}
+	return nil
+}
+
+// updateEnforcer returns whether the rest of the cache entry should be updated.
+// The caller holds the write lock.
+func (c *PolicyCacher) updateEnforcer(enforcers map[string]string, key, candidate string) bool {
+	current, exists := enforcers[key]
+	if varmorconfig.NetworkProxyPolicyDisabled(candidate) {
+		if exists && !varmorconfig.NetworkProxyPolicyDisabled(current) {
+			c.enforcerBeforeDisable[key] = current
+		}
+		// Hide this policy from matching, retaining the last active mode and proxy config.
+		enforcers[key] = candidate
+		return false
+	}
+
+	if varmorconfig.NetworkProxyPolicyDisabled(current) {
+		current, exists = c.enforcerBeforeDisable[key]
+	}
+	if exists {
+		previous := varmortypes.GetEnforcerType(current)
+		next := varmortypes.GetEnforcerType(candidate)
+		if next&previous != previous && next|varmortypes.BPF != previous {
+			return false
+		}
+	}
+
+	delete(c.enforcerBeforeDisable, key)
+	enforcers[key] = candidate
+	return true
 }
 
 // updateProxyConfigMutableFields selectively updates only the mutable fields
@@ -233,12 +335,12 @@ func updateProxyConfigMutableFields(cached *varmor.NetworkProxyConfig, updated *
 	}
 }
 
-// GetClusterPolicyEntry returns the cached enforcer, mode, and proxy config for a cluster-scoped policy key.
-// It is safe to call from multiple goroutines.
-func (c *PolicyCacher) GetClusterPolicyEntry(key string) (string, varmor.VarmorPolicyMode, *varmor.NetworkProxyConfig) {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-	return c.ClusterPolicyEnforcer[key], c.ClusterPolicyMode[key], c.ClusterPolicyProxyConfig[key]
+// PolicyEntry provides one consistent view for the duration of a target iteration callback.
+type PolicyEntry struct {
+	Target      varmor.Target
+	Enforcer    string
+	Mode        varmor.VarmorPolicyMode
+	ProxyConfig *varmor.NetworkProxyConfig
 }
 
 // SnapshotClusterPolicyEnforcers returns copies of the cluster-scoped enforcer
@@ -262,22 +364,18 @@ func (c *PolicyCacher) SnapshotClusterPolicyEnforcers() (map[string]string, map[
 	return enforcers, modes
 }
 
-// GetPolicyEntry returns the cached enforcer, mode, and proxy config for a namespace-scoped policy key.
-// It is safe to call from multiple goroutines.
-func (c *PolicyCacher) GetPolicyEntry(key string) (string, varmor.VarmorPolicyMode, *varmor.NetworkProxyConfig) {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-	return c.PolicyEnforcer[key], c.PolicyMode[key], c.PolicyProxyConfig[key]
-}
-
 // RangeClusterPolicyTargets iterates over all cluster-scoped policy targets.
 // It is safe to call from multiple goroutines. The lock is held during iteration,
 // so the callback should not block for long.
-func (c *PolicyCacher) RangeClusterPolicyTargets(fn func(key string, target varmor.Target) bool) {
+func (c *PolicyCacher) RangeClusterPolicyTargets(fn func(key string, entry PolicyEntry) bool) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 	for key, target := range c.ClusterPolicyTargets {
-		if !fn(key, target) {
+		enforcer := c.ClusterPolicyEnforcer[key]
+		if varmorconfig.NetworkProxyPolicyDisabled(enforcer) {
+			continue
+		}
+		if !fn(key, PolicyEntry{Target: target, Enforcer: enforcer, Mode: c.ClusterPolicyMode[key], ProxyConfig: c.ClusterPolicyProxyConfig[key]}) {
 			break
 		}
 	}
@@ -286,11 +384,15 @@ func (c *PolicyCacher) RangeClusterPolicyTargets(fn func(key string, target varm
 // RangePolicyTargets iterates over all namespace-scoped policy targets.
 // It is safe to call from multiple goroutines. The lock is held during iteration,
 // so the callback should not block for long.
-func (c *PolicyCacher) RangePolicyTargets(fn func(key string, target varmor.Target) bool) {
+func (c *PolicyCacher) RangePolicyTargets(fn func(key string, entry PolicyEntry) bool) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 	for key, target := range c.PolicyTargets {
-		if !fn(key, target) {
+		enforcer := c.PolicyEnforcer[key]
+		if varmorconfig.NetworkProxyPolicyDisabled(enforcer) {
+			continue
+		}
+		if !fn(key, PolicyEntry{Target: target, Enforcer: enforcer, Mode: c.PolicyMode[key], ProxyConfig: c.PolicyProxyConfig[key]}) {
 			break
 		}
 	}

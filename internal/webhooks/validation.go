@@ -15,10 +15,13 @@
 package webhooks
 
 import (
+	"reflect"
+
 	"github.com/go-logr/logr"
 	admissionv1 "k8s.io/api/admission/v1"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmorpolicy "github.com/bytedance/vArmor/internal/policy"
 )
 
@@ -38,6 +41,9 @@ func (ws *WebhookServer) validatePolicy(request *admissionv1.AdmissionRequest, n
 			logger.V(2).Info("policy validating", "new", new, "old", old)
 
 			oldClusterPolicy := old.(*varmor.VarmorClusterPolicy)
+			if varmorconfig.NetworkProxyPolicyDisabled(oldClusterPolicy.Spec.Policy.Enforcer) && reflect.DeepEqual(oldClusterPolicy.Spec, new.(*varmor.VarmorClusterPolicy).Spec) {
+				return successResponse(request.UID, nil)
+			}
 			oldClusterProxyConfig := oldClusterPolicy.Spec.Policy.NetworkProxyConfig
 			if oldClusterProxyConfig == nil {
 				oldClusterProxyConfig = &varmor.NetworkProxyConfig{}
@@ -66,6 +72,9 @@ func (ws *WebhookServer) validatePolicy(request *admissionv1.AdmissionRequest, n
 			logger.V(2).Info("policy validating", "new", new, "old", old)
 
 			oldPolicy := old.(*varmor.VarmorPolicy)
+			if varmorconfig.NetworkProxyPolicyDisabled(oldPolicy.Spec.Policy.Enforcer) && reflect.DeepEqual(oldPolicy.Spec, new.(*varmor.VarmorPolicy).Spec) {
+				return successResponse(request.UID, nil)
+			}
 			oldProxyConfig := oldPolicy.Spec.Policy.NetworkProxyConfig
 			if oldProxyConfig == nil {
 				oldProxyConfig = &varmor.NetworkProxyConfig{}

@@ -144,6 +144,7 @@ func main() {
 	flag.BoolVar(&agent, "agent", false, "Set this flag to run vArmor agent.")
 	flag.BoolVar(&preDelete, "preDelete", false, "Set this flag to run pre-delete hook before uninstalling vArmor.")
 	flag.BoolVar(&enableMetrics, "enableMetrics", false, "Set this flag to enable metrics.")
+	flag.BoolVar(&config.NetworkProxyEnforcerEnabled, "enableNetworkProxyEnforcer", true, "Enable the NetworkProxy enforcer.")
 	flag.BoolVar(&enableBpfEnforcer, "enableBpfEnforcer", false, "Set this flag to enable BPF enforcer.")
 	flag.BoolVar(&enableBehaviorModeling, "enableBehaviorModeling", false, "Set this flag to enable BehaviorModeling feature (Note: this is an experimental feature, please do not enable it in production environment).")
 	flag.BoolVar(&enableServiceEgressControl, "enableServiceEgressControl", false, "Set this flag to enable the egress control feature for Service access")
@@ -336,6 +337,7 @@ func main() {
 
 		// Create a policy cacher for the webhook server and proxy config propagator
 		cacher, _ := policycacher.NewPolicyCacher(
+			varmorClient.CrdV1beta1(),
 			varmorFactory.Crd().V1beta1().VarmorClusterPolicies(),
 			varmorFactory.Crd().V1beta1().VarmorPolicies(),
 			logger.WithName("POLICY-CACHER"))
@@ -566,17 +568,19 @@ func main() {
 		// Start all varmor CRD informers
 		varmorFactory.Start(stopCh)
 
-		// Create the ProxyConfigPropagator to watch the Namespace creation and propagate the proxy config
-		// for the VarmorClusterPolicy with the NetworkProxy enforcer.
-		nsFactory := kubeinformers.NewSharedInformerFactoryWithOptions(kubeClient, varmorResyncPeriod)
-		proxyPropagator := policy.NewProxyConfigPropagator(
-			kubeClient,
-			varmorClient.CrdV1beta1(),
-			nsFactory.Core().V1().Namespaces(),
-			cacher,
-			stopCh,
-			logger.WithName("PROXY-CONFIG-PROPAGATOR"))
-		nsFactory.Start(stopCh)
+		// Warm the namespace cache on every replica so it is available on leader handover.
+		var proxyPropagator *policy.ProxyConfigPropagator
+		if config.NetworkProxyEnforcerEnabled {
+			nsFactory := kubeinformers.NewSharedInformerFactoryWithOptions(kubeClient, varmorResyncPeriod)
+			proxyPropagator = policy.NewProxyConfigPropagator(
+				kubeClient,
+				varmorClient.CrdV1beta1(),
+				nsFactory.Core().V1().Namespaces(),
+				cacher,
+				stopCh,
+				logger.WithName("PROXY-CONFIG-PROPAGATOR"))
+			nsFactory.Start(stopCh)
+		}
 
 		// Wrap all controllers that need leaderelection, start them once by the leader.
 		leaderRun := func(ctx context.Context) {
@@ -591,7 +595,9 @@ func main() {
 			// Only the leader runs as the VarmorClusterPolicy & VarmorPolicy controller.
 			go clusterPolicyCtrl.Run(1, stopCh)
 			go policyCtrl.Run(1, stopCh)
-			go proxyPropagator.Run(stopCh)
+			if proxyPropagator != nil {
+				go proxyPropagator.Run(stopCh)
+			}
 
 			// Tag the leader Pod with "identity: leader" label so that agents can use varmor-status-svc for state synchronization.
 			if inContainer {

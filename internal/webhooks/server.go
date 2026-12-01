@@ -248,8 +248,8 @@ func (ws *WebhookServer) resourceMutation(request *admissionv1.AdmissionRequest)
 	logger := ws.log.WithName("resourceMutation()")
 
 	var clusterResponse *admissionv1.AdmissionResponse
-	ws.policyCacher.RangeClusterPolicyTargets(func(key string, target varmor.Target) bool {
-		clusterResponse = ws.matchAndPatch(request, key, target, logger)
+	ws.policyCacher.RangeClusterPolicyTargets(func(key string, entry policycacher.PolicyEntry) bool {
+		clusterResponse = ws.matchAndPatch(request, key, entry, logger)
 		return clusterResponse == nil
 	})
 	if clusterResponse != nil {
@@ -257,8 +257,8 @@ func (ws *WebhookServer) resourceMutation(request *admissionv1.AdmissionRequest)
 	}
 
 	var policyResponse *admissionv1.AdmissionResponse
-	ws.policyCacher.RangePolicyTargets(func(key string, target varmor.Target) bool {
-		policyResponse = ws.matchAndPatch(request, key, target, logger)
+	ws.policyCacher.RangePolicyTargets(func(key string, entry policycacher.PolicyEntry) bool {
+		policyResponse = ws.matchAndPatch(request, key, entry, logger)
 		return policyResponse == nil
 	})
 	if policyResponse != nil {

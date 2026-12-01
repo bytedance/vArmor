@@ -27,9 +27,25 @@ import (
 	"k8s.io/apimachinery/pkg/version"
 	rest "k8s.io/client-go/rest"
 	clientcmd "k8s.io/client-go/tools/clientcmd"
+
+	varmortypes "github.com/bytedance/vArmor/internal/types"
 )
 
+// NetworkProxyDisabledReason identifies the Ready condition owned by the policy controller.
+const NetworkProxyDisabledReason = "NetworkProxyDisabled"
+
+// NetworkProxyDisabledMessage is reported by admission and policy reconciliation.
+const NetworkProxyDisabledMessage = "NetworkProxy enforcer is disabled in this installation"
+
+// NetworkProxyPolicyDisabled reports whether the installation disables a policy's enforcer.
+func NetworkProxyPolicyDisabled(enforcer string) bool {
+	return !NetworkProxyEnforcerEnabled && varmortypes.GetEnforcerType(enforcer)&varmortypes.NetworkProxy != 0
+}
+
 var (
+	// NetworkProxyEnforcerEnabled is set by flag parsing before controllers start.
+	NetworkProxyEnforcerEnabled = true
+
 	// ServerVersion cache APIServer version information
 	ServerVersion = &version.Info{}
 

@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmortypes "github.com/bytedance/vArmor/internal/types"
 	varmorutils "github.com/bytedance/vArmor/internal/utils"
 	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
@@ -45,6 +46,12 @@ func UpdateVarmorPolicyStatus(
 				}
 				return err
 			}
+		}
+
+		// Recheck the current spec on conflict retries. Only the policy controller
+		// owns Ready while NetworkProxy is disabled; stale agent reports can still arrive.
+		if condType == varmor.VarmorPolicyReady && varmorconfig.NetworkProxyPolicyDisabled(vp.Spec.Policy.Enforcer) != (reason == varmorconfig.NetworkProxyDisabledReason) {
+			return nil
 		}
 
 		// Update condition
@@ -128,6 +135,12 @@ func UpdateVarmorClusterPolicyStatus(
 				}
 				return err
 			}
+		}
+
+		// Recheck the current spec on conflict retries. Only the policy controller
+		// owns Ready while NetworkProxy is disabled; stale agent reports can still arrive.
+		if condType == varmor.VarmorPolicyReady && varmorconfig.NetworkProxyPolicyDisabled(vcp.Spec.Policy.Enforcer) != (reason == varmorconfig.NetworkProxyDisabledReason) {
+			return nil
 		}
 
 		// Update condition

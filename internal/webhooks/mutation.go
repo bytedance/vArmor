@@ -34,13 +34,15 @@ import (
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmorpolicy "github.com/bytedance/vArmor/internal/policy"
+	"github.com/bytedance/vArmor/internal/policycacher"
 	varmorprofile "github.com/bytedance/vArmor/internal/profile"
 	varmortypes "github.com/bytedance/vArmor/internal/types"
 	varmorutils "github.com/bytedance/vArmor/internal/utils"
 	"github.com/bytedance/vArmor/pkg/workload"
 )
 
-func (ws *WebhookServer) matchAndPatch(request *admissionv1.AdmissionRequest, key string, target varmor.Target, logger logr.Logger) *admissionv1.AdmissionResponse {
+func (ws *WebhookServer) matchAndPatch(request *admissionv1.AdmissionRequest, key string, entry policycacher.PolicyEntry, logger logr.Logger) *admissionv1.AdmissionResponse {
+	target := entry.Target
 	policyNamespace, policyName, err := cache.SplitMetaNamespaceKey(key)
 	if err != nil {
 		return nil
@@ -68,6 +70,7 @@ func (ws *WebhookServer) matchAndPatch(request *admissionv1.AdmissionRequest, ke
 	var policyIdentity varmorpolicy.AuditPolicyIdentity
 	if clusterScope {
 		policyIdentity = varmorpolicy.AuditPolicyIdentity{Kind: "VarmorClusterPolicy", Name: policyName}
+		policyNamespace = varmorconfig.Namespace
 	} else {
 		policyIdentity = varmorpolicy.AuditPolicyIdentity{Kind: "VarmorPolicy", Name: policyName, Namespace: policyNamespace}
 	}
@@ -80,10 +83,11 @@ func (ws *WebhookServer) matchAndPatch(request *admissionv1.AdmissionRequest, ke
 	// name/label selection, fail-open); every other Kind is a custom
 	// resource routed through the adapter registry, whose construction
 	// guarantees the two dispatch sets never overlap.
+	apName := varmorprofile.GenerateArmorProfileName(policyNamespace, policyName, clusterScope)
 	if workload.IsBuiltInKind(request.Kind.Kind) {
-		return ws.matchAndPatchNative(request, key, target, logger, policyNamespace, policyName, clusterScope, policyIdentity)
+		return ws.matchAndPatchNative(request, entry, logger, apName, policyIdentity)
 	}
-	return ws.matchAndPatchCustom(request, key, target, logger, policyNamespace, policyName, clusterScope, policyIdentity)
+	return ws.matchAndPatchCustom(request, entry, logger, apName, policyIdentity)
 }
 
 // matchAndPatchNative preserves the historical built-in-kind behavior
@@ -93,23 +97,13 @@ func (ws *WebhookServer) matchAndPatch(request *admissionv1.AdmissionRequest, ke
 // dispatch metrics.
 func (ws *WebhookServer) matchAndPatchNative(
 	request *admissionv1.AdmissionRequest,
-	key string,
-	target varmor.Target,
+	entry policycacher.PolicyEntry,
 	logger logr.Logger,
-	policyNamespace, policyName string,
-	clusterScope bool,
+	apName string,
 	policyIdentity varmorpolicy.AuditPolicyIdentity,
 ) *admissionv1.AdmissionResponse {
-	enforcer := ""
-	var mode varmor.VarmorPolicyMode
-	var networkProxyConfig *varmor.NetworkProxyConfig
-	if clusterScope {
-		enforcer, mode, networkProxyConfig = ws.policyCacher.GetClusterPolicyEntry(key)
-		policyNamespace = varmorconfig.Namespace
-	} else {
-		enforcer, mode, networkProxyConfig = ws.policyCacher.GetPolicyEntry(key)
-	}
 
+	target := entry.Target
 	obj, err := ws.deserializeWorkload(request)
 	if err != nil {
 		logger.Error(err, "ws.deserializeWorkload()")
@@ -122,10 +116,9 @@ func (ws *WebhookServer) matchAndPatchNative(
 		return nil
 	}
 
-	apName := varmorprofile.GenerateArmorProfileName(policyNamespace, policyName, clusterScope)
 	if target.Name != "" && target.Name == m.GetName() {
 		logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-		patch, err := buildNativePatch(obj, enforcer, mode, target, networkProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+		patch, err := buildNativePatch(obj, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 		if err != nil {
 			logger.Error(err, "ws.buildNativePatch()")
 			return nil
@@ -139,7 +132,7 @@ func (ws *WebhookServer) matchAndPatchNative(
 		}
 		if selector.Matches(labels.Set(m.GetLabels())) {
 			logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-			patch, err := buildNativePatch(obj, enforcer, mode, target, networkProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+			patch, err := buildNativePatch(obj, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 			if err != nil {
 				logger.Error(err, "ws.buildNativePatch()")
 				return nil

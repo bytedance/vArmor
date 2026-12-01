@@ -67,6 +67,10 @@ func ValidateAddPolicy(policy interface{}, behaviorModelingEnabled bool, registr
 		return false, "The enforcer field contains an unsupported or malformed value."
 	}
 
+	if varmorconfig.NetworkProxyPolicyDisabled(spec.Policy.Enforcer) {
+		return false, varmorconfig.NetworkProxyDisabledMessage
+	}
+
 	// Built-in kinds keep their hard-coded check and never consult the
 	// custom-only registry. Any other Kind must have a registered adapter;
 	// a miss means it is unknown to this binary. Target.Kind has no version,
@@ -190,6 +194,10 @@ func ValidateUpdatePolicy(policy interface{}, oldEnforcer string, oldTarget varm
 
 	if newEnforcers == varmortypes.Unknown {
 		return false, "The enforcer field contains an unsupported or malformed value."
+	}
+
+	if varmorconfig.NetworkProxyPolicyDisabled(newSpec.Policy.Enforcer) {
+		return false, varmorconfig.NetworkProxyDisabledMessage
 	}
 
 	oldEnforcers := varmortypes.GetEnforcerType(oldEnforcer)
