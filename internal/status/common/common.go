@@ -30,6 +30,20 @@ func clearNetworkProxyDisabledCondition(status *varmor.VarmorPolicyStatus) {
 	})
 }
 
+// PolicyPublicationFailed reports a controller failure that an agent loading an older profile cannot resolve.
+func PolicyPublicationFailed(status *varmor.VarmorPolicyStatus) bool {
+	return status.Phase == varmor.VarmorPolicyError && slices.ContainsFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
+		return (c.Type == varmor.VarmorPolicyCreated || c.Type == varmor.VarmorPolicyUpdated) && c.Status == v1.ConditionFalse
+	})
+}
+
+// A successful publication supersedes errors from either controller operation (including a recreated profile).
+func clearSupersededPublicationFailure(status *varmor.VarmorPolicyStatus, accepted varmor.VarmorPolicyConditionType) {
+	status.Conditions = slices.DeleteFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
+		return c.Type != accepted && (c.Type == varmor.VarmorPolicyCreated || c.Type == varmor.VarmorPolicyUpdated) && c.Status == v1.ConditionFalse
+	})
+}
+
 func UpdateVarmorPolicyStatus(
 	i varmorinterface.CrdV1beta1Interface,
 	vp *varmor.VarmorPolicy,
@@ -72,7 +86,13 @@ func UpdateVarmorPolicyStatus(
 			if disabled != (reason == varmorconfig.NetworkProxyDisabledReason) {
 				return nil
 			}
+			if !disabled && PolicyPublicationFailed(&vp.Status) {
+				return nil
+			}
 		} else if !disabled {
+			if status == v1.ConditionTrue && phase == varmor.VarmorPolicyPending {
+				clearSupersededPublicationFailure(&vp.Status, condType)
+			}
 			clearNetworkProxyDisabledCondition(&vp.Status)
 		}
 
@@ -170,7 +190,13 @@ func UpdateVarmorClusterPolicyStatus(
 			if disabled != (reason == varmorconfig.NetworkProxyDisabledReason) {
 				return nil
 			}
+			if !disabled && PolicyPublicationFailed(&vcp.Status) {
+				return nil
+			}
 		} else if !disabled {
+			if status == v1.ConditionTrue && phase == varmor.VarmorPolicyPending {
+				clearSupersededPublicationFailure(&vcp.Status, condType)
+			}
 			clearNetworkProxyDisabledCondition(&vcp.Status)
 		}
 

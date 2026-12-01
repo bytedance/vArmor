@@ -1,0 +1,136 @@
+// Copyright 2026 vArmor Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package policy
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	kt "k8s.io/client-go/testing"
+
+	v "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	"github.com/bytedance/vArmor/internal/config"
+	"github.com/bytedance/vArmor/internal/profile"
+	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
+	"github.com/bytedance/vArmor/internal/status/common"
+	it "github.com/bytedance/vArmor/internal/types"
+	fake "github.com/bytedance/vArmor/pkg/client/clientset/versioned/fake"
+	"github.com/bytedance/vArmor/pkg/workload/workloadtest"
+)
+
+func TestMissingSecretPublicationRecovery(t *testing.T) {
+	previous := config.NetworkProxyEnforcerEnabled
+	config.NetworkProxyEnforcerEnabled = true
+	t.Cleanup(func() { config.NetworkProxyEnforcerEnabled = previous })
+	for _, cluster := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cluster=%t", cluster), func(t *testing.T) {
+			ctx := t.Context()
+			const ns, name = "workload", "example"
+			spec := v.VarmorPolicySpec{
+				Target: v.Target{Kind: "Deployment", Name: name},
+				Policy: v.Policy{Enforcer: "NetworkProxy", Mode: v.EnhanceProtectMode,
+					EnhanceProtect: &v.EnhanceProtect{NetworkProxyRawRules: &v.NetworkProxyRules{Egress: &v.NetworkProxyEgress{DefaultAction: "allow"}}}},
+			}
+			metadata := meta.ObjectMeta{Name: name, Namespace: ns, UID: "policy", Generation: 1}
+			kube, _ := newMITMSecretTestClient(t, ns)
+			manager := &statusmanager.StatusManager{UpdateStatusCh: make(chan string, 4)}
+			client := fake.NewSimpleClientset()
+			cr := client.CrdV1beta1()
+			registry := workloadtest.NewRegistry(t)
+			policyNS, apNS, key, resource := ns, ns, ns+"/"+name, "varmorpolicies"
+			var reconcile func(string) error
+			var obj runtime.Object = &v.VarmorPolicy{ObjectMeta: metadata, Spec: spec}
+			if cluster {
+				policyNS, apNS, key, resource = "", config.Namespace, name, "varmorclusterpolicies"
+				metadata.Namespace = ""
+				obj = &v.VarmorClusterPolicy{ObjectMeta: metadata, Spec: spec}
+				cc := ClusterPolicyController{kubeClient: kube, varmorInterface: cr, statusManager: manager, workloadRegistry: registry, egressCacheMutex: &sync.RWMutex{}}
+				reconcile = cc.syncClusterPolicy
+			} else {
+				pc := PolicyController{kubeClient: kube, varmorInterface: cr, statusManager: manager, workloadRegistry: registry, egressCacheMutex: &sync.RWMutex{}}
+				reconcile = pc.syncPolicy
+			}
+			require.NoError(t, client.Tracker().Add(obj))
+			gvr := v.SchemeGroupVersion.WithResource(resource)
+			get := func() (runtime.Object, *v.VarmorPolicySpec, *v.VarmorPolicyStatus) {
+				t.Helper()
+				obj, err := client.Tracker().Get(gvr, policyNS, name)
+				require.NoError(t, err)
+				if p, ok := obj.(*v.VarmorPolicy); ok {
+					return p, &p.Spec, &p.Status
+				}
+				p := obj.(*v.VarmorClusterPolicy)
+				return p, &p.Spec, &p.Status
+			}
+			apName := profile.GenerateArmorProfileName(apNS, name, cluster)
+			report := func() {
+				t.Helper()
+				ap, err := cr.ArmorProfiles(apNS).Get(ctx, apName, meta.GetOptions{})
+				require.NoError(t, err)
+				require.NoError(t, common.UpdateArmorProfileStatus(cr, ap, &it.PolicyStatus{SuccessedNumber: 1}, 1))
+				obj, _, _ := get()
+				if cluster {
+					err = common.UpdateVarmorClusterPolicyStatus(cr, obj.(*v.VarmorClusterPolicy), "", true, v.VarmorPolicyProtecting, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady", "")
+				} else {
+					err = common.UpdateVarmorPolicyStatus(cr, obj.(*v.VarmorPolicy), "", true, v.VarmorPolicyProtecting, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady", "")
+				}
+				require.NoError(t, err)
+			}
+			require.NoError(t, reconcile(key))
+			report()
+			obj, spec2, status := get()
+			require.True(t, status.Ready)
+			obj.(meta.Object).SetGeneration(2)
+			spec2.Policy.NetworkProxyConfig = &v.NetworkProxyConfig{MITM: &v.MITMConfig{Domains: []string{"api.example.test"},
+				HeaderMutations: []v.HeaderMutation{{Domain: "api.example.test", Headers: []v.HeaderAction{{Name: "Authorization", SecretRef: &v.SecretKeyRef{Name: "credential", Key: "value"}}}}}}}
+			require.NoError(t, client.Tracker().Update(gvr, obj, policyNS))
+			require.NoError(t, reconcile(key))
+			client.ClearActions()
+			require.NoError(t, reconcile(key)) // still missing, with the same generation
+			report()
+			ap, err := cr.ArmorProfiles(apNS).Get(ctx, apName, meta.GetOptions{})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, ap.Status.DesiredNumberLoaded)
+			require.EqualValues(t, 1, ap.Status.CurrentNumberLoaded)
+			_, _, status = get()
+			require.Equal(t, v.VarmorPolicyError, status.Phase)
+			require.False(t, status.Ready)
+			for _, a := range client.Actions() {
+				if a.Matches("update", resource) && a.GetSubresource() == "status" {
+					o := a.(kt.UpdateAction).GetObject()
+					if p, ok := o.(*v.VarmorPolicy); ok {
+						require.Equal(t, v.VarmorPolicyError, p.Status.Phase)
+					} else {
+						require.Equal(t, v.VarmorPolicyError, o.(*v.VarmorClusterPolicy).Status.Phase)
+					}
+				}
+			}
+			_, err = kube.CoreV1().Secrets(ns).Create(ctx, &core.Secret{ObjectMeta: meta.ObjectMeta{Name: "credential"}, Data: map[string][]byte{"value": []byte("test-value")}}, meta.CreateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, reconcile(key))
+			_, _, status = get()
+			require.Equal(t, v.VarmorPolicyPending, status.Phase)
+			report()
+			_, _, status = get()
+			require.True(t, status.Ready)
+			require.Equal(t, v.VarmorPolicyProtecting, status.Phase)
+		})
+	}
+}
