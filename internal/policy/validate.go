@@ -233,10 +233,7 @@ func ValidateUpdatePolicy(policy interface{}, oldEnforcer string, oldTarget varm
 		return false, "Modifying the enforcer field of a policy is not allowed when behavior modeling is still incomplete."
 	}
 
-	// Only BPF supports safe dynamic removal; other enforcers require policy recreation.
-	removedEnforcers := oldEnforcers &^ newEnforcers
-	nonRemovableEnforcers := varmortypes.AppArmor | varmortypes.Seccomp | varmortypes.NetworkProxy
-	if removedEnforcers&nonRemovableEnforcers != 0 {
+	if !varmortypes.RetainsRequiredEnforcers(oldEnforcers, newEnforcers) {
 		return false, "Modifying a policy to remove the AppArmor, Seccomp, or NetworkProxy enforcer is not allowed. To remove them, you need to recreate the policy object."
 	}
 

@@ -170,6 +170,28 @@ func TestNetworkProxyGate_CachedPolicyRecovery(t *testing.T) {
 	check(appArmor)
 }
 
+func TestUpdateEnforcer_OrdinaryUpdates(t *testing.T) {
+	previous := config.NetworkProxyEnforcerEnabled
+	t.Cleanup(func() { config.NetworkProxyEnforcerEnabled = previous })
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("networkProxy=%t", enabled), func(t *testing.T) {
+			config.NetworkProxyEnforcerEnabled = enabled
+			c := &PolicyCacher{}
+			enforcers := map[string]string{"policy": "AppArmorBPF"}
+			require.True(t, c.updateEnforcer(enforcers, "policy", "AppArmorSeccomp"))
+			require.Equal(t, "AppArmorSeccomp", enforcers["policy"])
+
+			enforcers["policy"] = "BPF"
+			require.False(t, c.updateEnforcer(enforcers, "policy", "SeccompTypo"))
+			require.Equal(t, "BPF", enforcers["policy"])
+
+			enforcers["policy"] = "AppArmorTypo"
+			require.False(t, c.updateEnforcer(enforcers, "policy", "Seccomp"))
+			require.Equal(t, "AppArmorTypo", enforcers["policy"])
+		})
+	}
+}
+
 func TestNetworkProxyGate_ColdPolicyRecovery(t *testing.T) {
 	previous := config.NetworkProxyEnforcerEnabled
 	config.NetworkProxyEnforcerEnabled = false
@@ -180,7 +202,7 @@ func TestNetworkProxyGate_ColdPolicyRecovery(t *testing.T) {
 		profileOwner types.UID
 		wantSeccomp  bool
 	}{
-		{"owned AppArmor profile", "current", false},
+		{"owned AppArmorBPF profile", "current", false},
 		{"profile from a deleted policy", "previous", true},
 		{"no profile", "", true},
 	} {
@@ -193,7 +215,7 @@ func TestNetworkProxyGate_ColdPolicyRecovery(t *testing.T) {
 				} {
 					profiles = append(profiles, &varmor.ArmorProfile{
 						ObjectMeta: meta,
-						Spec:       varmor.ArmorProfileSpec{Profile: varmor.Profile{Enforcer: "AppArmor"}},
+						Spec:       varmor.ArmorProfileSpec{Profile: varmor.Profile{Enforcer: "AppArmorBPF"}},
 					})
 				}
 			}
@@ -251,8 +273,8 @@ func TestNetworkProxyGate_ColdPolicyRecovery(t *testing.T) {
 			}
 			require.Empty(t, matching(), "the applied AppArmor enforcer cannot be removed")
 			client.ClearActions()
-			update("AppArmor")
-			require.Equal(t, map[string]string{"workload/p": "AppArmor", "p": "AppArmor"}, matching())
+			update("AppArmorSeccomp") // Keep AppArmor while replacing BPF with Seccomp.
+			require.Equal(t, map[string]string{"workload/p": "AppArmorSeccomp", "p": "AppArmorSeccomp"}, matching())
 			require.Empty(t, client.Actions(), "the recovered baseline should be reused")
 		})
 	}

@@ -302,10 +302,13 @@ func (c *PolicyCacher) updateEnforcer(enforcers map[string]string, key, candidat
 	if varmorconfig.NetworkProxyPolicyDisabled(current) {
 		current, exists = c.enforcerBeforeDisable[key]
 	}
+	next := varmortypes.GetEnforcerType(candidate)
+	if next == varmortypes.Unknown {
+		return false
+	}
 	if exists {
 		previous := varmortypes.GetEnforcerType(current)
-		next := varmortypes.GetEnforcerType(candidate)
-		if next&previous != previous && next|varmortypes.BPF != previous {
+		if previous == varmortypes.Unknown || !varmortypes.RetainsRequiredEnforcers(previous, next) {
 			return false
 		}
 	}
