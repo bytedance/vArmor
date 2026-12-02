@@ -233,14 +233,27 @@ func (c *ClusterPolicyController) handleAddVarmorClusterPolicy(vcp *varmor.Varmo
 	}
 
 	logger.Info("update VarmorClusterPolicy/status (created=true)")
-	err := statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, vcp, profileName, false, varmor.VarmorPolicyPending, varmor.VarmorPolicyCreated, apicorev1.ConditionTrue, "", "")
-	if err != nil {
-		logger.Error(err, "statuscommon.UpdateVarmorClusterPolicyStatus()")
+	recovering := statuscommon.PolicyPublicationFailed(&vcp.Status)
+	markPending := func() error {
+		err := statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, vcp, profileName, false, varmor.VarmorPolicyPending, varmor.VarmorPolicyCreated, apicorev1.ConditionTrue, "", "")
+		if err != nil {
+			logger.Error(err, "statuscommon.UpdateVarmorClusterPolicyStatus()")
+		}
 		return err
+	}
+	var err error
+	if !recovering {
+		if err = markPending(); err != nil {
+			return err
+		}
 	}
 
 	logger.Info("create Secret objects in all namespaces for the NetworkProxy enforcer if needed")
 	namespaces, err := c.proxyNamespaces()
+	if err != nil && varmortypes.GetEnforcerType(vcp.Spec.Policy.Enforcer)&varmortypes.NetworkProxy != 0 {
+		return statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, vcp, "", false, varmor.VarmorPolicyError,
+			varmor.VarmorPolicyCreated, apicorev1.ConditionFalse, "Error", err.Error())
+	}
 	if err == nil {
 		for _, namespace := range namespaces {
 			err = varmornetworkproxy.CreateNetworkProxySecret(c.kubeClient, vcp, namespace.Name, true, logger)
@@ -316,6 +329,13 @@ func (c *ClusterPolicyController) handleAddVarmorClusterPolicy(vcp *varmor.Varmo
 			logger)
 	}
 
+	// Keep the controller's error visible throughout retries, including a retry of the same generation.
+	if recovering {
+		if err := markPending(); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -337,15 +357,28 @@ func (c *ClusterPolicyController) handleUpdateVarmorClusterPolicy(newVcp *varmor
 
 	// First, reset VarmorClusterPolicy/status
 	logger.Info("1. reset VarmorClusterPolicy/status (updated=true)", "name", newVcp.Name)
-	err := statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, newVcp, "", false, varmor.VarmorPolicyPending, varmor.VarmorPolicyUpdated, apicorev1.ConditionTrue, "", "")
-	if err != nil {
-		logger.Error(err, "statuscommon.UpdateVarmorClusterPolicyStatus()")
+	recovering := statuscommon.PolicyPublicationFailed(&newVcp.Status)
+	markPending := func() error {
+		err := statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, newVcp, oldAp.Name, false, varmor.VarmorPolicyPending, varmor.VarmorPolicyUpdated, apicorev1.ConditionTrue, "", "")
+		if err != nil {
+			logger.Error(err, "statuscommon.UpdateVarmorClusterPolicyStatus()")
+		}
 		return err
+	}
+	var err error
+	if !recovering {
+		if err = markPending(); err != nil {
+			return err
+		}
 	}
 
 	// Second, update Secret objects in all namespaces for the NetworkProxy enforcer if needed
 	logger.Info("2. update Secret objects in all namespaces for the NetworkProxy enforcer if needed")
 	namespaces, err := c.proxyNamespaces()
+	if err != nil && varmortypes.GetEnforcerType(newVcp.Spec.Policy.Enforcer)&varmortypes.NetworkProxy != 0 {
+		return statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, newVcp, "", false, varmor.VarmorPolicyError,
+			varmor.VarmorPolicyUpdated, apicorev1.ConditionFalse, "Error", err.Error())
+	}
 	if err == nil {
 		for _, namespace := range namespaces {
 			err = varmornetworkproxy.UpdateNetworkProxySecret(c.kubeClient, newVcp, namespace.Name, true, logger)
@@ -417,6 +450,7 @@ func (c *ClusterPolicyController) handleUpdateVarmorClusterPolicy(newVcp *varmor
 	}
 
 	// Last, do update
+	refreshStatus := false
 	if !reflect.DeepEqual(oldAp.Spec, *newApSpec) {
 		// Update the objects and their statuses if the spec of ArmorProfile has changed
 		logger.Info("3. update the VarmorClusterPolicy and ArmorProfile objects")
@@ -456,8 +490,18 @@ func (c *ClusterPolicyController) handleUpdateVarmorClusterPolicy(newVcp *varmor
 		logger.Info("3. update the object' status")
 
 		logger.Info("3.1. update VarmorClusterPolicy/status and ArmorProfile/status", "status key", statusKey)
+		refreshStatus = true
+	}
+	// Keep the controller's error visible throughout retries, including a retry of the same generation.
+	if recovering {
+		if err := markPending(); err != nil {
+			return err
+		}
+	}
+	if refreshStatus {
 		c.statusManager.UpdateStatusCh <- statusKey
 	}
+
 	return nil
 }
 

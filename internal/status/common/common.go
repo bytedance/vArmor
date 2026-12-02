@@ -3,6 +3,7 @@ package common
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -18,12 +19,74 @@ import (
 	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
 )
 
+const profilePublicationFailedReason = "ProfilePublicationFailed"
+
+// ErrStatusTargetChanged stops a reconciliation whose result belongs to a previous object or spec.
+var ErrStatusTargetChanged = errors.New("status target was deleted, replaced or updated")
+
 // Once a policy is eligible again, an earlier gate denial no longer explains
 // its readiness, even if reconciliation fails before an agent can report.
 func clearNetworkProxyDisabledCondition(status *varmor.VarmorPolicyStatus) {
 	status.Conditions = slices.DeleteFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
 		return c.Type == varmor.VarmorPolicyReady && c.Reason == varmorconfig.NetworkProxyDisabledReason
 	})
+}
+
+// PolicyPublicationFailed reports a controller failure that an agent loading an older profile cannot resolve.
+func PolicyPublicationFailed(status *varmor.VarmorPolicyStatus) bool {
+	return slices.ContainsFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
+		return isPublicationFailure(status.Phase, c)
+	})
+}
+
+func isPublicationFailure(phase varmor.VarmorPolicyPhase, condition varmor.VarmorPolicyCondition) bool {
+	if condition.Status != v1.ConditionFalse {
+		return false
+	}
+	switch condition.Type {
+	case varmor.VarmorPolicyCreated:
+		return phase == varmor.VarmorPolicyError
+	case varmor.VarmorPolicyUpdated:
+		// The cluster policy controller preserves the current phase on validation rejection.
+		return phase == varmor.VarmorPolicyError || condition.Reason == "Forbidden"
+	default:
+		return false
+	}
+}
+
+// Pending starts a new readiness assessment and supersedes earlier publication errors.
+func clearSupersededPolicyConditions(status *varmor.VarmorPolicyStatus, accepted varmor.VarmorPolicyConditionType) {
+	status.Conditions = slices.DeleteFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
+		return c.Type == varmor.VarmorPolicyReady ||
+			(c.Type != accepted && (c.Type == varmor.VarmorPolicyCreated || c.Type == varmor.VarmorPolicyUpdated) && c.Status == v1.ConditionFalse)
+	})
+}
+
+func setPolicyCondition(status *varmor.VarmorPolicyStatus, condition varmor.VarmorPolicyCondition) {
+	for i, current := range status.Conditions {
+		if current.Type == condition.Type {
+			if condition.Reason == profilePublicationFailedReason && current.Status == condition.Status {
+				condition.LastTransitionTime = current.LastTransitionTime
+			}
+			status.Conditions[i] = condition
+			return
+		}
+	}
+	status.Conditions = append(status.Conditions, condition)
+}
+
+func updatePolicyConditions(status *varmor.VarmorPolicyStatus, condition varmor.VarmorPolicyCondition, phase varmor.VarmorPolicyPhase) {
+	setPolicyCondition(status, condition)
+	// A failed publication and its readiness must be visible in the same status write.
+	if isPublicationFailure(phase, condition) {
+		setPolicyCondition(status, varmor.VarmorPolicyCondition{
+			Type:               varmor.VarmorPolicyReady,
+			Status:             v1.ConditionFalse,
+			LastTransitionTime: condition.LastTransitionTime,
+			Reason:             profilePublicationFailedReason,
+			Message:            "See the " + string(condition.Type) + " condition for details.",
+		})
+	}
 }
 
 func UpdateVarmorPolicyStatus(
@@ -45,15 +108,19 @@ func UpdateVarmorPolicyStatus(
 		Message:            message,
 	}
 
+	uid, generation := vp.UID, vp.Generation
 	regain := false
 	update := func() (err error) {
 		if regain {
 			vp, err = i.VarmorPolicies(vp.Namespace).Get(context.Background(), vp.Name, metav1.GetOptions{})
 			if err != nil {
 				if k8errors.IsNotFound(err) {
-					return nil
+					return ErrStatusTargetChanged
 				}
 				return err
+			}
+			if vp.UID != uid || vp.Generation != generation {
+				return ErrStatusTargetChanged
 			}
 		}
 
@@ -64,41 +131,17 @@ func UpdateVarmorPolicyStatus(
 			if disabled != (reason == varmorconfig.NetworkProxyDisabledReason) {
 				return nil
 			}
+			if !disabled && PolicyPublicationFailed(&vp.Status) {
+				return nil
+			}
 		} else if !disabled {
+			if status == v1.ConditionTrue && phase == varmor.VarmorPolicyPending {
+				clearSupersededPolicyConditions(&vp.Status, condType)
+			}
 			clearNetworkProxyDisabledCondition(&vp.Status)
 		}
 
-		// Update condition
-		exist := false
-		switch condition.Type {
-		case varmor.VarmorPolicyCreated:
-			for i, c := range vp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyCreated {
-					condition.DeepCopyInto(&vp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyUpdated:
-			for i, c := range vp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyUpdated {
-					condition.DeepCopyInto(&vp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyReady:
-			for i, c := range vp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyReady {
-					condition.DeepCopyInto(&vp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		}
-		if !exist {
-			vp.Status.Conditions = append(vp.Status.Conditions, condition)
-		}
+		updatePolicyConditions(&vp.Status, condition, phase)
 
 		// Update profile name
 		if profileName != "" {
@@ -139,15 +182,19 @@ func UpdateVarmorClusterPolicyStatus(
 		Message:            message,
 	}
 
+	uid, generation := vcp.UID, vcp.Generation
 	regain := false
 	update := func() (err error) {
 		if regain {
 			vcp, err = i.VarmorClusterPolicies().Get(context.Background(), vcp.Name, metav1.GetOptions{})
 			if err != nil {
 				if k8errors.IsNotFound(err) {
-					return nil
+					return ErrStatusTargetChanged
 				}
 				return err
+			}
+			if vcp.UID != uid || vcp.Generation != generation {
+				return ErrStatusTargetChanged
 			}
 		}
 
@@ -158,41 +205,17 @@ func UpdateVarmorClusterPolicyStatus(
 			if disabled != (reason == varmorconfig.NetworkProxyDisabledReason) {
 				return nil
 			}
+			if !disabled && PolicyPublicationFailed(&vcp.Status) {
+				return nil
+			}
 		} else if !disabled {
+			if status == v1.ConditionTrue && phase == varmor.VarmorPolicyPending {
+				clearSupersededPolicyConditions(&vcp.Status, condType)
+			}
 			clearNetworkProxyDisabledCondition(&vcp.Status)
 		}
 
-		// Update condition
-		exist := false
-		switch condition.Type {
-		case varmor.VarmorPolicyCreated:
-			for i, c := range vcp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyCreated {
-					condition.DeepCopyInto(&vcp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyUpdated:
-			for i, c := range vcp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyUpdated {
-					condition.DeepCopyInto(&vcp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyReady:
-			for i, c := range vcp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyReady {
-					condition.DeepCopyInto(&vcp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		}
-		if !exist {
-			vcp.Status.Conditions = append(vcp.Status.Conditions, condition)
-		}
+		updatePolicyConditions(&vcp.Status, condition, phase)
 
 		// Update profile name
 		if profileName != "" {
@@ -244,15 +267,19 @@ func UpdateArmorProfileStatus(
 		}
 	}
 
+	uid, generation := ap.UID, ap.Generation
 	regain := false
 	update := func() (err error) {
 		if regain {
 			ap, err = i.ArmorProfiles(ap.Namespace).Get(context.Background(), ap.Name, metav1.GetOptions{})
 			if err != nil {
 				if k8errors.IsNotFound(err) {
-					return nil
+					return ErrStatusTargetChanged
 				}
 				return err
+			}
+			if ap.UID != uid || ap.Generation != generation {
+				return ErrStatusTargetChanged
 			}
 		}
 		// Nothing needs to be updated.
@@ -309,15 +336,14 @@ func UpdateArmorProfileModelStatus(
 	}
 
 	if reflect.DeepEqual(apm.Status.Conditions, conditions) &&
-		apm.Status.CompletedNumber == modelingStatus.CompletedNumber {
+		apm.Status.CompletedNumber == modelingStatus.CompletedNumber &&
+		apm.Status.DesiredNumber == desiredNumber && apm.Status.Ready == complete {
 		return nil
 	}
 
 	apm.Status.DesiredNumber = desiredNumber
 	apm.Status.CompletedNumber = modelingStatus.CompletedNumber
-	if complete {
-		apm.Status.Ready = true
-	}
+	apm.Status.Ready = complete
 	if len(conditions) > 0 {
 		apm.Status.Conditions = conditions
 	} else {

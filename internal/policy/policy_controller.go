@@ -225,10 +225,19 @@ func (c *PolicyController) handleAddVarmorPolicy(vp *varmor.VarmorPolicy, profil
 	}
 
 	logger.Info("update VarmorPolicy/status (created=true)")
-	err := statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, vp, profileName, false, varmor.VarmorPolicyPending, varmor.VarmorPolicyCreated, apicorev1.ConditionTrue, "", "")
-	if err != nil {
-		logger.Error(err, "statuscommon.UpdateVarmorPolicyStatus()")
+	recovering := statuscommon.PolicyPublicationFailed(&vp.Status)
+	markPending := func() error {
+		err := statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, vp, profileName, false, varmor.VarmorPolicyPending, varmor.VarmorPolicyCreated, apicorev1.ConditionTrue, "", "")
+		if err != nil {
+			logger.Error(err, "statuscommon.UpdateVarmorPolicyStatus()")
+		}
 		return err
+	}
+	var err error
+	if !recovering {
+		if err = markPending(); err != nil {
+			return err
+		}
 	}
 
 	logger.Info("create Secret object for the NetworkProxy enforcer if needed")
@@ -303,6 +312,13 @@ func (c *PolicyController) handleAddVarmorPolicy(vp *varmor.VarmorPolicy, profil
 			logger)
 	}
 
+	// Keep the controller's error visible throughout retries, including a retry of the same generation.
+	if recovering {
+		if err := markPending(); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -324,10 +340,19 @@ func (c *PolicyController) handleUpdateVarmorPolicy(newVp *varmor.VarmorPolicy, 
 
 	// First, reset VarmorPolicy/status
 	logger.Info("1. reset VarmorPolicy/status (updated=true)", "namesapce", newVp.Namespace, "name", newVp.Name)
-	err := statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, newVp, "", false, varmor.VarmorPolicyPending, varmor.VarmorPolicyUpdated, apicorev1.ConditionTrue, "", "")
-	if err != nil {
-		logger.Error(err, "statuscommon.UpdateVarmorPolicyStatus()")
+	recovering := statuscommon.PolicyPublicationFailed(&newVp.Status)
+	markPending := func() error {
+		err := statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, newVp, oldAp.Name, false, varmor.VarmorPolicyPending, varmor.VarmorPolicyUpdated, apicorev1.ConditionTrue, "", "")
+		if err != nil {
+			logger.Error(err, "statuscommon.UpdateVarmorPolicyStatus()")
+		}
 		return err
+	}
+	var err error
+	if !recovering {
+		if err = markPending(); err != nil {
+			return err
+		}
 	}
 
 	// Second, update Secret object for the NetworkProxy enforcer if needed
@@ -399,6 +424,7 @@ func (c *PolicyController) handleUpdateVarmorPolicy(newVp *varmor.VarmorPolicy, 
 	}
 
 	// Last, do update
+	refreshStatus := false
 	if !reflect.DeepEqual(oldAp.Spec, *newApSpec) {
 		// Update the objects and their statuses if the spec of ArmorProfile has changed
 		logger.Info("3. update the VarmorPolicy and ArmorProfile objects")
@@ -438,8 +464,18 @@ func (c *PolicyController) handleUpdateVarmorPolicy(newVp *varmor.VarmorPolicy, 
 		logger.Info("3. update the object' status")
 
 		logger.Info("3.1. update VarmorPolicy/status and ArmorProfile/status", "status key", statusKey)
+		refreshStatus = true
+	}
+	// Keep the controller's error visible throughout retries, including a retry of the same generation.
+	if recovering {
+		if err := markPending(); err != nil {
+			return err
+		}
+	}
+	if refreshStatus {
 		c.statusManager.UpdateStatusCh <- statusKey
 	}
+
 	return nil
 }
 

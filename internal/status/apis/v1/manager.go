@@ -61,6 +61,7 @@ type StatusManager struct {
 	// One VarmorPolicy/ClusterPolicyName object corresponds to one ModelingStatus
 	modelingStatuses     map[string]varmortypes.ModelingStatus
 	modelingStatusesLock sync.RWMutex
+	nextModelingRound    uint64 // guarded by modelingStatusesLock
 	ResetCh              chan string
 	DeleteCh             chan string
 	UpdateStatusCh       chan string
@@ -232,6 +233,7 @@ func (m *StatusManager) rebuildPolicyStatuses() error {
 
 			policyStatus.NodeMessages = make(map[string]string, m.desiredNumber)
 			modelingStatus.NodeMessages = make(map[string]string, m.desiredNumber)
+			modelingStatus.ModeSwitchRequested = ap.Spec.BehaviorModeling.Duration != 0 && !ap.Spec.BehaviorModeling.Enable
 
 			// Only count the failed node that is still in the cluster
 			for _, condition := range ap.Status.Conditions {
@@ -423,6 +425,92 @@ func (m *StatusManager) updateAllCRStatus(logger logr.Logger) {
 	}
 }
 
+// policyStatusSnapshot captures counters and the per-node failures used in the same API write.
+func (m *StatusManager) policyStatusSnapshot(key string) (varmortypes.PolicyStatus, bool) {
+	m.policyStatusesLock.RLock()
+	defer m.policyStatusesLock.RUnlock()
+
+	status, ok := m.policyStatuses[key]
+	messages := status.NodeMessages
+	status.NodeMessages = nil
+	if status.FailedNumber > 0 {
+		status.NodeMessages = make(map[string]string, status.FailedNumber)
+		for node, message := range messages {
+			if message != string(varmor.ArmorProfileReady) {
+				status.NodeMessages[node] = message
+			}
+		}
+	}
+	return status, ok
+}
+
+func (m *StatusManager) applyModelingMode(statusKey string, logger logr.Logger) error {
+	namespace, vpName, err := cache.SplitMetaNamespaceKey(statusKey)
+	if err != nil {
+		return err
+	}
+
+	clusterScope := false
+	if namespace == "" {
+		clusterScope = true
+		namespace = varmorconfig.Namespace
+	}
+
+	var vPolicy varmor.Policy
+	if clusterScope {
+		v, err := m.varmorInterface.VarmorClusterPolicies().Get(context.Background(), vpName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		vPolicy = v.Spec.Policy
+	} else {
+		v, err := m.varmorInterface.VarmorPolicies(namespace).Get(context.Background(), vpName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		vPolicy = v.Spec.Policy
+	}
+
+	if vPolicy.Mode != varmor.BehaviorModelingMode {
+		return nil
+	}
+	apName := varmorprofile.GenerateArmorProfileName(namespace, vpName, clusterScope)
+	profile, _, err := varmorprofile.GenerateProfile(nil, m.varmorInterface, vPolicy, apName, namespace, true, false, false, logger)
+	if err != nil {
+		return err
+	}
+
+	logger.Info("update ArmorProfile (complain mode --> enforce mode)", "namespace", namespace, "name", apName)
+	err = retry.RetryOnConflict(retry.DefaultRetry,
+		func() error {
+			ap, err := m.varmorInterface.ArmorProfiles(namespace).Get(context.Background(), apName, metav1.GetOptions{})
+			if err != nil {
+				if k8errors.IsNotFound(err) {
+					return nil
+				}
+				return err
+			}
+			if !ap.Spec.BehaviorModeling.Enable {
+				return nil
+			}
+			// Reset policyStatus
+			m.policyStatusesLock.Lock()
+			if policyStatus, ok := m.policyStatuses[statusKey]; ok {
+				policyStatus.FailedNumber = 0
+				policyStatus.SuccessedNumber = 0
+				policyStatus.NodeMessages = make(map[string]string, m.desiredNumber)
+				m.policyStatuses[statusKey] = policyStatus
+			}
+			m.policyStatusesLock.Unlock()
+
+			ap.Spec.Profile = *profile
+			ap.Spec.BehaviorModeling.Enable = false
+			_, err = m.varmorInterface.ArmorProfiles(ap.Namespace).Update(context.Background(), ap, metav1.UpdateOptions{})
+			return err
+		})
+	return err
+}
+
 // reconcileStatus handles status update events in a loop to reconcile the status of all CRD objects
 func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 	logger := m.log.WithName("reconcileStatus")
@@ -430,11 +518,29 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 	ticker := time.NewTicker(m.statusUpdateCycle)
 	defer ticker.Stop()
 
+	// The model report is already durable. Retry just the mode write on a later
+	// refresh if the API is temporarily unavailable, even if no agent reports again.
+	retryMode := make(map[string]struct{})
+	applyMode := func(key string) {
+		m.modelingStatusesLock.RLock()
+		requested := m.modelingStatuses[key].ModeSwitchRequested
+		m.modelingStatusesLock.RUnlock()
+		if requested {
+			if err := m.applyModelingMode(key, logger); err != nil {
+				logger.Error(err, "apply modeling mode")
+				retryMode[key] = struct{}{}
+				return
+			}
+		}
+		delete(retryMode, key)
+	}
+
 	// Reconcile loop
 	for {
 		select {
 		// Reset the specified status cache.
 		case statusKey := <-m.ResetCh:
+			delete(retryMode, statusKey)
 			logger.V(2).Info("Reset the specified status cache", "key", statusKey)
 
 			m.policyStatusesLock.Lock()
@@ -447,14 +553,15 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 			m.policyStatusesLock.Unlock()
 
 			m.modelingStatusesLock.Lock()
-			if modelingStatus, ok := m.modelingStatuses[statusKey]; ok {
-				modelingStatus.CompletedNumber = 0
-				m.modelingStatuses[statusKey] = modelingStatus
+			if _, ok := m.modelingStatuses[statusKey]; ok {
+				m.nextModelingRound++
+				m.modelingStatuses[statusKey] = varmortypes.ModelingStatus{Round: m.nextModelingRound}
 			}
 			m.modelingStatusesLock.Unlock()
 
 		// Delete the specified status cache.
 		case statusKey := <-m.DeleteCh:
+			delete(retryMode, statusKey)
 			logger.V(2).Info("Delete the specified status cache", "key", statusKey)
 
 			m.policyStatusesLock.Lock()
@@ -473,9 +580,7 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 		case statusKey := <-m.UpdateStatusCh:
 			logger.V(2).Info("Update the specified object status", "key", statusKey)
 
-			m.policyStatusesLock.RLock()
-			policyStatus, ok := m.policyStatuses[statusKey]
-			m.policyStatusesLock.RUnlock()
+			policyStatus, ok := m.policyStatusSnapshot(statusKey)
 			if !ok {
 				logger.Error(fmt.Errorf("m.policyStatuses[%s] doesn't exist", statusKey), "fatal error")
 				break
@@ -515,6 +620,9 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 				break
 			}
 			err = statuscommon.UpdateArmorProfileStatus(m.varmorInterface, ap, &policyStatus, m.desiredNumber)
+			if err == statuscommon.ErrStatusTargetChanged {
+				break
+			}
 			if err != nil {
 				logger.Error(err, "UpdateArmorProfileStatus()")
 				break
@@ -544,6 +652,10 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 				}
 				vSpec = v.(*varmor.VarmorPolicy).Spec
 				vStatus = v.(*varmor.VarmorPolicy).Status
+			}
+			// The policy can be recreated between the profile write and the policy GET.
+			if owner := metav1.GetControllerOf(ap); owner != nil && owner.UID != v.(metav1.Object).GetUID() {
+				break
 			}
 			phase := varmor.VarmorPolicyProtecting
 			complete := false
@@ -584,14 +696,14 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 				vcp := v.(*varmor.VarmorClusterPolicy)
 				logger.Info("2. update VarmorClusterPolicy/status", "name", vcp.Name)
 				err = m.updateVarmorClusterPolicyStatus(vcp, ready, phase)
-				if err != nil {
+				if err != nil && err != statuscommon.ErrStatusTargetChanged {
 					logger.Error(err, "m.updateVarmorClusterPolicyStatus()")
 				}
 			} else {
 				vp := v.(*varmor.VarmorPolicy)
 				logger.Info("2. update VarmorPolicy/status", "namespace", vp.Namespace, "name", vp.Name)
 				err = m.updateVarmorPolicyStatus(vp, ready, phase)
-				if err != nil {
+				if err != nil && err != statuscommon.ErrStatusTargetChanged {
 					logger.Error(err, "m.updateVarmorPolicyStatus()")
 				}
 			}
@@ -601,74 +713,13 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 		case <-ticker.C:
 			logger.Info("periodically update all of the objects' statuses")
 			m.updateAllCRStatus(logger)
+			for key := range retryMode {
+				applyMode(key)
+			}
 
 		// Update ArmorProfile for the BehaviorModeling mode.
 		case statusKey := <-m.UpdateModeCh:
-			namespace, vpName, err := cache.SplitMetaNamespaceKey(statusKey)
-			if err != nil {
-				logger.Error(err, "cache.SplitMetaNamespaceKey()")
-				break
-			}
-
-			clusterScope := false
-			if namespace == "" {
-				clusterScope = true
-				namespace = varmorconfig.Namespace
-			}
-
-			// Reset policyStatus
-			m.policyStatusesLock.Lock()
-			if policyStatus, ok := m.policyStatuses[statusKey]; ok {
-				policyStatus.FailedNumber = 0
-				policyStatus.SuccessedNumber = 0
-				policyStatus.NodeMessages = make(map[string]string, m.desiredNumber)
-				m.policyStatuses[statusKey] = policyStatus
-			}
-			m.policyStatusesLock.Unlock()
-
-			var v interface{}
-			var vPolicy varmor.Policy
-			if clusterScope {
-				v, err = m.varmorInterface.VarmorClusterPolicies().Get(context.Background(), vpName, metav1.GetOptions{})
-				if err != nil {
-					logger.Error(err, "m.varmorInterface.VarmorClusterPolicies().Get()")
-					break
-				}
-				vPolicy = v.(*varmor.VarmorClusterPolicy).Spec.Policy
-			} else {
-				v, err = m.varmorInterface.VarmorPolicies(namespace).Get(context.Background(), vpName, metav1.GetOptions{})
-				if err != nil {
-					logger.Error(err, "m.varmorInterface.VarmorPolicies().Get()")
-					break
-				}
-				vPolicy = v.(*varmor.VarmorPolicy).Spec.Policy
-			}
-
-			apName := varmorprofile.GenerateArmorProfileName(namespace, vpName, clusterScope)
-			profile, _, err := varmorprofile.GenerateProfile(nil, m.varmorInterface, vPolicy, apName, namespace, true, false, false, logger)
-			if err != nil {
-				logger.Error(err, "varmorprofile.GenerateProfile()")
-				break
-			}
-
-			logger.Info("update ArmorProfile (complain mode --> enforce mode)", "namespace", namespace, "name", apName)
-			err = retry.RetryOnConflict(retry.DefaultRetry,
-				func() error {
-					ap, err := m.varmorInterface.ArmorProfiles(namespace).Get(context.Background(), apName, metav1.GetOptions{})
-					if err != nil {
-						if k8errors.IsNotFound(err) {
-							return nil
-						}
-						return err
-					}
-					ap.Spec.Profile = *profile
-					ap.Spec.BehaviorModeling.Enable = false
-					_, err = m.varmorInterface.ArmorProfiles(ap.Namespace).Update(context.Background(), ap, metav1.UpdateOptions{})
-					return err
-				})
-			if err != nil {
-				logger.Error(err, "update ArmorProfile failed")
-			}
+			applyMode(statusKey)
 
 		// Break out the status reconcile loop.
 		case <-stopCh:
@@ -744,16 +795,16 @@ func (m *StatusManager) Run(stopCh <-chan struct{}) {
 	}
 	m.log.V(2).Info("policyStatuses cache rebuilt", "length", len(m.policyStatuses), "content", m.policyStatuses)
 
-	go m.reconcileStatus(stopCh)
-	go wait.Until(m.statusWorker, time.Second, stopCh)
-	go wait.Until(m.dataWorker, time.Second, stopCh)
-
 	// Initialize status update window based on cluster size
 	m.statusUpdateWindow = varmorutils.GenerateStatusUpdateWindow(int(m.desiredNumber))
 	m.log.Info("Status update window configured", "window", m.statusUpdateWindow, "desiredNumber", m.desiredNumber)
 
 	// Start batch worker for throttled status updates
 	m.batchWorkerTicker = time.NewTicker(m.statusUpdateWindow)
+	go m.reconcileStatus(stopCh)
+	go wait.Until(m.statusWorker, time.Second, stopCh)
+	go wait.Until(m.dataWorker, time.Second, stopCh)
+
 	go m.batchWorker(stopCh)
 
 	//go m.syncStatusMetricsLoop()

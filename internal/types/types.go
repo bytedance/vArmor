@@ -69,6 +69,8 @@ type PolicyStatus struct {
 
 // BehaviorData describes the behavior data of the target container that collected by agents.
 type BehaviorData struct {
+	// ManagerRound is assigned at intake so a delayed workqueue retry cannot enter a newer round.
+	ManagerRound  uint64               `json:"-"`
 	Namespace     string               `json:"namespace"`
 	ProfileName   string               `json:"armorProfile"` //  varmor-{namespace}-{name}
 	DynamicResult varmor.DynamicResult `json:"dynamicResult"`
@@ -79,9 +81,11 @@ type BehaviorData struct {
 
 // ModelingStatus used to cache the status of ArmorProfileModel objects.
 type ModelingStatus struct {
-	CompletedNumber int32
-	FailedNumber    int32
-	NodeMessages    map[string]string // Use NodeName as its key
+	ModeSwitchRequested bool   // A durable final model has queued the mode change for this round.
+	Round               uint64 // Incremented when a reset invalidates an in-flight model report.
+	CompletedNumber     int32
+	FailedNumber        int32
+	NodeMessages        map[string]string // Use NodeName as its key
 }
 
 // GetEnforcerType parses a case-insensitive concatenation of enforcer names.

@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -125,7 +126,7 @@ func (m *StatusManager) updatePolicyStatus(statusKey string, profileStatus *varm
 	var policyStatus varmortypes.PolicyStatus
 
 	if _, ok := m.policyStatuses[statusKey]; !ok {
-		policyStatus.NodeMessages = make(map[string]string, m.desiredNumber)
+		policyStatus.NodeMessages = make(map[string]string, atomic.LoadInt32(&m.desiredNumber))
 		m.policyStatuses[statusKey] = policyStatus
 	}
 
@@ -201,7 +202,7 @@ func (m *StatusManager) syncStatus(profileStatus varmortypes.ProfileStatus) erro
 	successedNumber := m.policyStatuses[statusKey].SuccessedNumber
 	failedNumber := m.policyStatuses[statusKey].FailedNumber
 	m.policyStatusesLock.RUnlock()
-	status := fmt.Sprintf("successed/failed/desired (%d/%d/%d)", successedNumber, failedNumber, m.desiredNumber)
+	status := fmt.Sprintf("successed/failed/desired (%d/%d/%d)", successedNumber, failedNumber, atomic.LoadInt32(&m.desiredNumber))
 	logger.Info("2. policy status cache updated", "key", statusKey, "status", status)
 
 	// Schedule batch update instead of immediate update
