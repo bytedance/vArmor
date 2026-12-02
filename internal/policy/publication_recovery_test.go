@@ -35,6 +35,21 @@ import (
 	"github.com/bytedance/vArmor/pkg/workload/workloadtest"
 )
 
+// kubectl wait selects the Ready condition independently of the top-level ready field.
+func requirePolicyCondition(t *testing.T, policy *v.VarmorPolicyStatus, kind v.VarmorPolicyConditionType, want core.ConditionStatus, reason string) v.VarmorPolicyCondition {
+	t.Helper()
+	var matches []v.VarmorPolicyCondition
+	for _, condition := range policy.Conditions {
+		if condition.Type == kind {
+			matches = append(matches, condition)
+		}
+	}
+	require.Len(t, matches, 1)
+	require.Equal(t, want, matches[0].Status)
+	require.Equal(t, reason, matches[0].Reason)
+	return matches[0]
+}
+
 func TestMissingSecretPublicationRecovery(t *testing.T) {
 	previous := config.NetworkProxyEnforcerEnabled
 	config.NetworkProxyEnforcerEnabled = true
@@ -97,11 +112,14 @@ func TestMissingSecretPublicationRecovery(t *testing.T) {
 			report()
 			obj, spec2, status := get()
 			require.True(t, status.Ready)
+			requirePolicyCondition(t, status, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady")
 			obj.(meta.Object).SetGeneration(2)
 			spec2.Policy.NetworkProxyConfig = &v.NetworkProxyConfig{MITM: &v.MITMConfig{Domains: []string{"api.example.test"},
 				HeaderMutations: []v.HeaderMutation{{Domain: "api.example.test", Headers: []v.HeaderAction{{Name: "Authorization", SecretRef: &v.SecretKeyRef{Name: "credential", Key: "value"}}}}}}}
 			require.NoError(t, client.Tracker().Update(gvr, obj, policyNS))
 			require.NoError(t, reconcile(key))
+			_, _, status = get()
+			requirePolicyCondition(t, status, v.VarmorPolicyReady, core.ConditionFalse, "ProfilePublicationFailed")
 			client.ClearActions()
 			require.NoError(t, reconcile(key)) // still missing, with the same generation
 			report()
@@ -112,14 +130,20 @@ func TestMissingSecretPublicationRecovery(t *testing.T) {
 			_, _, status = get()
 			require.Equal(t, v.VarmorPolicyError, status.Phase)
 			require.False(t, status.Ready)
+			requirePolicyCondition(t, status, v.VarmorPolicyReady, core.ConditionFalse, "ProfilePublicationFailed")
+			requirePolicyCondition(t, status, v.VarmorPolicyUpdated, core.ConditionFalse, "Error")
 			for _, a := range client.Actions() {
 				if a.Matches("update", resource) && a.GetSubresource() == "status" {
 					o := a.(kt.UpdateAction).GetObject()
+					var written v.VarmorPolicyStatus
 					if p, ok := o.(*v.VarmorPolicy); ok {
-						require.Equal(t, v.VarmorPolicyError, p.Status.Phase)
+						written = p.Status
 					} else {
-						require.Equal(t, v.VarmorPolicyError, o.(*v.VarmorClusterPolicy).Status.Phase)
+						written = o.(*v.VarmorClusterPolicy).Status
 					}
+					require.Equal(t, v.VarmorPolicyError, written.Phase)
+					require.False(t, written.Ready)
+					requirePolicyCondition(t, &written, v.VarmorPolicyReady, core.ConditionFalse, "ProfilePublicationFailed")
 				}
 			}
 			_, err = kube.CoreV1().Secrets(ns).Create(ctx, &core.Secret{ObjectMeta: meta.ObjectMeta{Name: "credential"}, Data: map[string][]byte{"value": []byte("test-value")}}, meta.CreateOptions{})
@@ -127,9 +151,14 @@ func TestMissingSecretPublicationRecovery(t *testing.T) {
 			require.NoError(t, reconcile(key))
 			_, _, status = get()
 			require.Equal(t, v.VarmorPolicyPending, status.Phase)
+			require.False(t, status.Ready)
+			for _, condition := range status.Conditions {
+				require.NotEqual(t, v.VarmorPolicyReady, condition.Type, "awaiting the new agent status")
+			}
 			report()
 			_, _, status = get()
 			require.True(t, status.Ready)
+			requirePolicyCondition(t, status, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady")
 			require.Equal(t, v.VarmorPolicyProtecting, status.Phase)
 		})
 	}

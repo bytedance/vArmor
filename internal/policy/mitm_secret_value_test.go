@@ -187,12 +187,11 @@ func TestPolicyReconcile_EmptyMITMSecretValue(t *testing.T) {
 				if update {
 					conditionType = varmor.VarmorPolicyUpdated
 				}
-				require.Len(t, status.Conditions, 1)
-				assert.Equal(t, conditionType, status.Conditions[0].Type)
-				assert.Equal(t, corev1.ConditionFalse, status.Conditions[0].Status)
-				assert.Equal(t, "Error", status.Conditions[0].Reason)
-				assert.Contains(t, status.Conditions[0].Message, `secret workload/credentials key "token" must not be empty`)
-				assert.NotContains(t, status.Conditions[0].Message, "original-test-token")
+				require.Len(t, status.Conditions, 2)
+				failure := requirePolicyCondition(t, &status, conditionType, corev1.ConditionFalse, "Error")
+				assert.Contains(t, failure.Message, `secret workload/credentials key "token" must not be empty`)
+				assert.NotContains(t, failure.Message, "original-test-token")
+				requirePolicyCondition(t, &status, varmor.VarmorPolicyReady, corev1.ConditionFalse, "ProfilePublicationFailed")
 				assert.Equal(t, beforeWrites, writes.Load(), "no generated Secret may be written on resolution failure")
 				saved, err := client.CoreV1().Secrets(namespace).Get(ctx, profileName, metav1.GetOptions{})
 				if update {

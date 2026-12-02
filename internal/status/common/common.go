@@ -19,6 +19,8 @@ import (
 	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
 )
 
+const profilePublicationFailedReason = "ProfilePublicationFailed"
+
 // ErrStatusTargetChanged stops a reconciliation whose result belongs to a previous object or spec.
 var ErrStatusTargetChanged = errors.New("status target was deleted, replaced or updated")
 
@@ -37,11 +39,40 @@ func PolicyPublicationFailed(status *varmor.VarmorPolicyStatus) bool {
 	})
 }
 
-// A successful publication supersedes errors from either controller operation (including a recreated profile).
-func clearSupersededPublicationFailure(status *varmor.VarmorPolicyStatus, accepted varmor.VarmorPolicyConditionType) {
+// Pending starts a new readiness assessment and supersedes earlier publication errors.
+func clearSupersededPolicyConditions(status *varmor.VarmorPolicyStatus, accepted varmor.VarmorPolicyConditionType) {
 	status.Conditions = slices.DeleteFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
-		return c.Type != accepted && (c.Type == varmor.VarmorPolicyCreated || c.Type == varmor.VarmorPolicyUpdated) && c.Status == v1.ConditionFalse
+		return c.Type == varmor.VarmorPolicyReady ||
+			(c.Type != accepted && (c.Type == varmor.VarmorPolicyCreated || c.Type == varmor.VarmorPolicyUpdated) && c.Status == v1.ConditionFalse)
 	})
+}
+
+func setPolicyCondition(status *varmor.VarmorPolicyStatus, condition varmor.VarmorPolicyCondition) {
+	for i, current := range status.Conditions {
+		if current.Type == condition.Type {
+			if condition.Reason == profilePublicationFailedReason && current.Status == condition.Status {
+				condition.LastTransitionTime = current.LastTransitionTime
+			}
+			status.Conditions[i] = condition
+			return
+		}
+	}
+	status.Conditions = append(status.Conditions, condition)
+}
+
+func updatePolicyConditions(status *varmor.VarmorPolicyStatus, condition varmor.VarmorPolicyCondition, phase varmor.VarmorPolicyPhase) {
+	setPolicyCondition(status, condition)
+	// A failed publication and its readiness must be visible in the same status write.
+	if phase == varmor.VarmorPolicyError && condition.Status == v1.ConditionFalse &&
+		(condition.Type == varmor.VarmorPolicyCreated || condition.Type == varmor.VarmorPolicyUpdated) {
+		setPolicyCondition(status, varmor.VarmorPolicyCondition{
+			Type:               varmor.VarmorPolicyReady,
+			Status:             v1.ConditionFalse,
+			LastTransitionTime: condition.LastTransitionTime,
+			Reason:             profilePublicationFailedReason,
+			Message:            "See the " + string(condition.Type) + " condition for details.",
+		})
+	}
 }
 
 func UpdateVarmorPolicyStatus(
@@ -91,42 +122,12 @@ func UpdateVarmorPolicyStatus(
 			}
 		} else if !disabled {
 			if status == v1.ConditionTrue && phase == varmor.VarmorPolicyPending {
-				clearSupersededPublicationFailure(&vp.Status, condType)
+				clearSupersededPolicyConditions(&vp.Status, condType)
 			}
 			clearNetworkProxyDisabledCondition(&vp.Status)
 		}
 
-		// Update condition
-		exist := false
-		switch condition.Type {
-		case varmor.VarmorPolicyCreated:
-			for i, c := range vp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyCreated {
-					condition.DeepCopyInto(&vp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyUpdated:
-			for i, c := range vp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyUpdated {
-					condition.DeepCopyInto(&vp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyReady:
-			for i, c := range vp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyReady {
-					condition.DeepCopyInto(&vp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		}
-		if !exist {
-			vp.Status.Conditions = append(vp.Status.Conditions, condition)
-		}
+		updatePolicyConditions(&vp.Status, condition, phase)
 
 		// Update profile name
 		if profileName != "" {
@@ -195,42 +196,12 @@ func UpdateVarmorClusterPolicyStatus(
 			}
 		} else if !disabled {
 			if status == v1.ConditionTrue && phase == varmor.VarmorPolicyPending {
-				clearSupersededPublicationFailure(&vcp.Status, condType)
+				clearSupersededPolicyConditions(&vcp.Status, condType)
 			}
 			clearNetworkProxyDisabledCondition(&vcp.Status)
 		}
 
-		// Update condition
-		exist := false
-		switch condition.Type {
-		case varmor.VarmorPolicyCreated:
-			for i, c := range vcp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyCreated {
-					condition.DeepCopyInto(&vcp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyUpdated:
-			for i, c := range vcp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyUpdated {
-					condition.DeepCopyInto(&vcp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		case varmor.VarmorPolicyReady:
-			for i, c := range vcp.Status.Conditions {
-				if c.Type == varmor.VarmorPolicyReady {
-					condition.DeepCopyInto(&vcp.Status.Conditions[i])
-					exist = true
-					break
-				}
-			}
-		}
-		if !exist {
-			vcp.Status.Conditions = append(vcp.Status.Conditions, condition)
-		}
+		updatePolicyConditions(&vcp.Status, condition, phase)
 
 		// Update profile name
 		if profileName != "" {

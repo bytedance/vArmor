@@ -168,15 +168,14 @@ func TestNetworkProxyGate_ReenableWithMissingSecret(t *testing.T) {
 		for scope, status := range map[string]varmor.VarmorPolicyStatus{"namespace": vp.Status, "cluster": vcp.Status} {
 			require.False(t, status.Ready, scope)
 			require.Equal(t, varmor.VarmorPolicyError, status.Phase, scope)
-			require.Len(t, status.Conditions, 1, scope)
-			condition := status.Conditions[0]
-			require.Equal(t, corev1.ConditionFalse, condition.Status, scope)
 			if enabled {
-				require.Equal(t, varmor.VarmorPolicyCreated, condition.Type, scope)
-				require.Contains(t, condition.Message, "secret workload/absent not found", scope)
+				require.Len(t, status.Conditions, 2, scope)
+				failure := requirePolicyCondition(t, &status, varmor.VarmorPolicyCreated, corev1.ConditionFalse, "Error")
+				require.Contains(t, failure.Message, "secret workload/absent not found", scope)
+				requirePolicyCondition(t, &status, varmor.VarmorPolicyReady, corev1.ConditionFalse, "ProfilePublicationFailed")
 			} else {
-				require.Equal(t, varmor.VarmorPolicyReady, condition.Type, scope)
-				require.Equal(t, config.NetworkProxyDisabledReason, condition.Reason, scope)
+				require.Len(t, status.Conditions, 1, scope)
+				requirePolicyCondition(t, &status, varmor.VarmorPolicyReady, corev1.ConditionFalse, config.NetworkProxyDisabledReason)
 			}
 		}
 	}
