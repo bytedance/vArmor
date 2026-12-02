@@ -163,3 +163,61 @@ func TestMissingSecretPublicationRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestForbiddenClusterUpdateRecovery(t *testing.T) {
+	previous := config.NetworkProxyEnforcerEnabled
+	config.NetworkProxyEnforcerEnabled = false
+	t.Cleanup(func() { config.NetworkProxyEnforcerEnabled = previous })
+	ctx := t.Context()
+	policy := &v.VarmorClusterPolicy{
+		ObjectMeta: meta.ObjectMeta{Name: "example", UID: "owner", Generation: 1},
+		Spec: v.VarmorPolicySpec{
+			Target: v.Target{Kind: "Pod", Name: "workload"},
+			Policy: v.Policy{Mode: v.AlwaysAllowMode, Enforcer: "Seccomp"},
+		},
+	}
+	cr := fake.NewSimpleClientset(policy).CrdV1beta1()
+	controller := ClusterPolicyController{
+		varmorInterface: cr, workloadRegistry: workloadtest.NewRegistry(t), egressCacheMutex: &sync.RWMutex{},
+		statusManager: &statusmanager.StatusManager{UpdateStatusCh: make(chan string, 1)},
+	}
+	read := func() *v.VarmorClusterPolicy {
+		t.Helper()
+		p, err := cr.VarmorClusterPolicies().Get(ctx, policy.Name, meta.GetOptions{})
+		require.NoError(t, err)
+		return p
+	}
+	setMode := func(mode v.VarmorPolicyMode) {
+		t.Helper()
+		p := read()
+		p.Generation++
+		p.Spec.Policy.Mode = mode
+		_, err := cr.VarmorClusterPolicies().Update(ctx, p, meta.UpdateOptions{})
+		require.NoError(t, err)
+		require.NoError(t, controller.syncClusterPolicy(p.Name))
+	}
+	reportReady := func() {
+		t.Helper()
+		require.NoError(t, common.UpdateVarmorClusterPolicyStatus(cr, read(), "", true, v.VarmorPolicyProtecting,
+			v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady", ""))
+	}
+
+	require.NoError(t, controller.syncClusterPolicy(policy.Name))
+	reportReady()
+	setMode(v.EnhanceProtectMode) // Missing enhanceProtect settings.
+	rejected := read().Status
+	require.Equal(t, v.VarmorPolicyProtecting, rejected.Phase)
+	require.False(t, rejected.Ready)
+	requirePolicyCondition(t, &rejected, v.VarmorPolicyUpdated, core.ConditionFalse, "Forbidden")
+	requirePolicyCondition(t, &rejected, v.VarmorPolicyReady, core.ConditionFalse, "ProfilePublicationFailed")
+
+	setMode(v.AlwaysAllowMode)
+	pending := read().Status
+	require.Equal(t, v.VarmorPolicyPending, pending.Phase)
+	require.False(t, pending.Ready)
+	requirePolicyCondition(t, &pending, v.VarmorPolicyUpdated, core.ConditionTrue, "")
+	reportReady()
+	restored := read().Status
+	require.True(t, restored.Ready)
+	requirePolicyCondition(t, &restored, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady")
+}

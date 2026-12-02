@@ -84,17 +84,26 @@ func TestExistingProfileAfterFailedReenable(t *testing.T) {
 }
 
 func TestPublicationFailureArrivingDuringReadyConflict(t *testing.T) {
-	for _, cluster := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cluster=%t", cluster), func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cluster bool
+		phase   v.VarmorPolicyPhase
+		reason  string
+	}{
+		{"namespaced failure", false, v.VarmorPolicyError, "Error"},
+		{"cluster failure", true, v.VarmorPolicyError, "Error"},
+		{"cluster rejection", true, v.VarmorPolicyProtecting, "Forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			original := meta.ObjectMeta{Name: "example", Namespace: "workload", UID: "policy", Generation: 2, ResourceVersion: "1"}
-			if cluster {
+			if tc.cluster {
 				original.Namespace = ""
 			}
 			fresh := original
 			fresh.ResourceVersion = "2"
-			status := v.VarmorPolicyStatus{Phase: v.VarmorPolicyError, Conditions: []v.VarmorPolicyCondition{{Type: v.VarmorPolicyUpdated, Status: core.ConditionFalse, Reason: "Error", Message: "missing Secret"}}}
+			status := v.VarmorPolicyStatus{Phase: tc.phase, Conditions: []v.VarmorPolicyCondition{{Type: v.VarmorPolicyUpdated, Status: core.ConditionFalse, Reason: tc.reason}}}
 			var obj runtime.Object = &v.VarmorPolicy{ObjectMeta: fresh, Status: status}
-			if cluster {
+			if tc.cluster {
 				obj = &v.VarmorClusterPolicy{ObjectMeta: fresh, Status: status}
 			}
 			client := fake.NewSimpleClientset(obj)
@@ -107,12 +116,70 @@ func TestPublicationFailureArrivingDuringReadyConflict(t *testing.T) {
 				return false, nil, nil
 			})
 			cr := client.CrdV1beta1()
-			if cluster {
+			if tc.cluster {
 				require.NoError(t, common.UpdateVarmorClusterPolicyStatus(cr, &v.VarmorClusterPolicy{ObjectMeta: original}, "", true, v.VarmorPolicyProtecting, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady", ""))
 			} else {
 				require.NoError(t, common.UpdateVarmorPolicyStatus(cr, &v.VarmorPolicy{ObjectMeta: original}, "", true, v.VarmorPolicyProtecting, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady", ""))
 			}
 			require.Equal(t, 1, attempts)
+		})
+	}
+}
+
+func TestForbiddenClusterUpdateSurvivesPeriodicRefresh(t *testing.T) {
+	for _, phase := range []v.VarmorPolicyPhase{v.VarmorPolicyProtecting, v.VarmorPolicyModeling} {
+		t.Run(string(phase), func(t *testing.T) {
+			policy := &v.VarmorClusterPolicy{
+				ObjectMeta: meta.ObjectMeta{Name: "example", UID: "owner", Generation: 2},
+				Spec:       v.VarmorPolicySpec{Policy: v.Policy{Enforcer: "Seccomp", Mode: v.AlwaysAllowMode}},
+				Status: v.VarmorPolicyStatus{Phase: phase, Conditions: []v.VarmorPolicyCondition{
+					{Type: v.VarmorPolicyUpdated, Status: core.ConditionFalse, Reason: "Forbidden"},
+					{Type: v.VarmorPolicyReady, Status: core.ConditionFalse, Reason: "ProfilePublicationFailed"},
+				}},
+			}
+			ap := &v.ArmorProfile{ObjectMeta: meta.ObjectMeta{
+				Name: profile.GenerateArmorProfileName(cfg.Namespace, policy.Name, true), Namespace: cfg.Namespace,
+				OwnerReferences: []meta.OwnerReference{*meta.NewControllerRef(policy, v.SchemeGroupVersion.WithKind("VarmorClusterPolicy"))},
+			}}
+			m := newPeriodicStatusTestManager(1, 0)
+			m.varmorInterface = fake.NewSimpleClientset(policy, ap).CrdV1beta1()
+			m.statusUpdateCycle = time.Hour
+			m.policyStatuses[policy.Name] = it.PolicyStatus{NodeMessages: map[string]string{"node": string(v.ArmorProfileReady)}}
+			refresh := func() {
+				t.Helper()
+				refreshStatusWithoutConsumer(t, m)
+				runStatusBatch(t, m)
+				batch := m.UpdateStatusCh
+				require.Len(t, batch, 1)
+				key := <-batch
+				require.Equal(t, policy.Name, key)
+				m.UpdateStatusCh = make(chan string)
+				reconcileTestStatus(m, key)
+				m.UpdateStatusCh = batch
+			}
+
+			policies := m.varmorInterface.VarmorClusterPolicies()
+			for range 2 {
+				refresh()
+				got, err := policies.Get(t.Context(), policy.Name, meta.GetOptions{})
+				require.NoError(t, err)
+				require.Equal(t, policy.Status, got.Status)
+				loaded, err := m.varmorInterface.ArmorProfiles(ap.Namespace).Get(t.Context(), ap.Name, meta.GetOptions{})
+				require.NoError(t, err)
+				require.EqualValues(t, 1, loaded.Status.DesiredNumberLoaded)
+				require.EqualValues(t, 1, loaded.Status.CurrentNumberLoaded)
+			}
+
+			// After the controller accepts the corrected spec, the next refresh can report Ready.
+			current, err := policies.Get(t.Context(), policy.Name, meta.GetOptions{})
+			require.NoError(t, err)
+			require.NoError(t, common.UpdateVarmorClusterPolicyStatus(m.varmorInterface, current, ap.Name, false,
+				v.VarmorPolicyPending, v.VarmorPolicyUpdated, core.ConditionTrue, "", ""))
+			refresh()
+			recovered, err := policies.Get(t.Context(), policy.Name, meta.GetOptions{})
+			require.NoError(t, err)
+			require.True(t, recovered.Status.Ready)
+			require.Equal(t, v.VarmorPolicyProtecting, recovered.Status.Phase)
 		})
 	}
 }

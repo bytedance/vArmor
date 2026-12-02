@@ -34,9 +34,24 @@ func clearNetworkProxyDisabledCondition(status *varmor.VarmorPolicyStatus) {
 
 // PolicyPublicationFailed reports a controller failure that an agent loading an older profile cannot resolve.
 func PolicyPublicationFailed(status *varmor.VarmorPolicyStatus) bool {
-	return status.Phase == varmor.VarmorPolicyError && slices.ContainsFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
-		return (c.Type == varmor.VarmorPolicyCreated || c.Type == varmor.VarmorPolicyUpdated) && c.Status == v1.ConditionFalse
+	return slices.ContainsFunc(status.Conditions, func(c varmor.VarmorPolicyCondition) bool {
+		return isPublicationFailure(status.Phase, c)
 	})
+}
+
+func isPublicationFailure(phase varmor.VarmorPolicyPhase, condition varmor.VarmorPolicyCondition) bool {
+	if condition.Status != v1.ConditionFalse {
+		return false
+	}
+	switch condition.Type {
+	case varmor.VarmorPolicyCreated:
+		return phase == varmor.VarmorPolicyError
+	case varmor.VarmorPolicyUpdated:
+		// The cluster policy controller preserves the current phase on validation rejection.
+		return phase == varmor.VarmorPolicyError || condition.Reason == "Forbidden"
+	default:
+		return false
+	}
 }
 
 // Pending starts a new readiness assessment and supersedes earlier publication errors.
@@ -63,8 +78,7 @@ func setPolicyCondition(status *varmor.VarmorPolicyStatus, condition varmor.Varm
 func updatePolicyConditions(status *varmor.VarmorPolicyStatus, condition varmor.VarmorPolicyCondition, phase varmor.VarmorPolicyPhase) {
 	setPolicyCondition(status, condition)
 	// A failed publication and its readiness must be visible in the same status write.
-	if phase == varmor.VarmorPolicyError && condition.Status == v1.ConditionFalse &&
-		(condition.Type == varmor.VarmorPolicyCreated || condition.Type == varmor.VarmorPolicyUpdated) {
+	if isPublicationFailure(phase, condition) {
 		setPolicyCondition(status, varmor.VarmorPolicyCondition{
 			Type:               varmor.VarmorPolicyReady,
 			Status:             v1.ConditionFalse,
