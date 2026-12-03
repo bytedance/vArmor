@@ -115,6 +115,7 @@ spec:
           name: seccomp-dir
         - mountPath: /run/containerd
           name: containerd
+          mountPropagation: HostToContainer
         - mountPath: /var/log
           name: var-log-dir
         - mountPath: /var/run/secrets/tokens
