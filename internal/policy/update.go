@@ -546,6 +546,24 @@ func applyMITMToTargetContainers(containers []coreV1.Container, target varmor.Ta
 	return containers
 }
 
+// NetworkProxyTargetPresent reports whether any application container is
+// selected by targetContainers. NetworkProxy is pod-scoped, so the list only
+// gates whether the sidecar is injected; an empty list matches all, and the
+// names vArmor injects never count. The admission webhook and the reconcile
+// path must agree on this verdict; reconcile runs its cleanup pass first, so a
+// template that stops matching also loses a previously injected sidecar.
+func NetworkProxyTargetPresent(containers []coreV1.Container, targetContainers []string) bool {
+	for _, c := range containers {
+		if c.Name == proxyContainer.Name || c.Name == proxyInitContainer.Name {
+			continue
+		}
+		if len(targetContainers) == 0 || varmorutils.InStringArray(c.Name, targetContainers) {
+			return true
+		}
+	}
+	return false
+}
+
 func modifyDeploymentAnnotationsAndEnv(
 	enforcer string,
 	mode varmor.VarmorPolicyMode,
@@ -648,7 +666,7 @@ func modifyDeploymentAnnotationsAndEnv(
 	}
 
 	// NetworkProxy
-	if (e & varmortypes.NetworkProxy) != 0 {
+	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(deploy.Spec.Template.Spec.Containers, target.Containers) {
 		if value, ok := deploy.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
 			proxyUID := varmorconfig.DefaultProxyUID
 			proxyPort := varmorconfig.DefaultProxyPort
@@ -876,7 +894,7 @@ func modifyStatefulSetAnnotationsAndEnv(
 	}
 
 	// NetworkProxy
-	if (e & varmortypes.NetworkProxy) != 0 {
+	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(stateful.Spec.Template.Spec.Containers, target.Containers) {
 		if value, ok := stateful.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
 			proxyUID := varmorconfig.DefaultProxyUID
 			proxyPort := varmorconfig.DefaultProxyPort
@@ -1104,7 +1122,7 @@ func modifyDaemonSetAnnotationsAndEnv(
 	}
 
 	// NetworkProxy
-	if (e & varmortypes.NetworkProxy) != 0 {
+	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(daemon.Spec.Template.Spec.Containers, target.Containers) {
 		if value, ok := daemon.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
 			proxyUID := varmorconfig.DefaultProxyUID
 			proxyPort := varmorconfig.DefaultProxyPort

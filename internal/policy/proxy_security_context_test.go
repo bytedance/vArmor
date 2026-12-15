@@ -190,3 +190,138 @@ func securityPodSpec(obj interface{}) *corev1.PodSpec {
 		panic("unexpected workload")
 	}
 }
+
+// TestNetworkProxyTargetPresent covers the retrofit path's template-level gate.
+func TestNetworkProxyTargetPresent(t *testing.T) {
+	containers := []corev1.Container{
+		{Name: "web"},
+		{Name: "logger"},
+		{Name: proxyContainer.Name},
+		{Name: proxyInitContainer.Name},
+	}
+	for _, tc := range []struct {
+		name   string
+		target []string
+		want   bool
+	}{
+		{"empty list targets every app container", nil, true},
+		{"listed container exists", []string{"web"}, true},
+		{"only non-listed containers exist", []string{"api"}, false},
+		{"vArmor sidecar itself is not a target", []string{proxyContainer.Name}, false},
+		{"init proxy itself is not a target", []string{proxyInitContainer.Name}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, NetworkProxyTargetPresent(containers, tc.target))
+		})
+	}
+}
+
+// TestModifyWorkloads_NetworkProxyTargetContainersGate checks that a template
+// with no targeted container gets no sidecar, for all three built-in kinds.
+func TestModifyWorkloads_NetworkProxyTargetContainersGate(t *testing.T) {
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+		for _, tc := range []struct {
+			name       string
+			containers []string
+			wantProxy  bool
+		}{
+			{"no listed container matches", []string{"api"}, false},
+			{"one listed container matches", []string{"web"}, true},
+			{"empty list matches all", nil, true},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "demo:web"}, {Name: "logger", Image: "demo:logger"}}}
+				template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}, Spec: spec}
+				var obj interface{}
+				switch kind {
+				case "Deployment":
+					obj = &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: template}}
+				case "StatefulSet":
+					obj = &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Template: template}}
+				case "DaemonSet":
+					obj = &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: template}}
+				}
+				target := varmor.Target{Kind: kind, Containers: tc.containers}
+				id := AuditPolicyIdentity{Kind: "VarmorPolicy", Name: "test", Namespace: "default"}
+
+				switch o := obj.(type) {
+				case *appsv1.Deployment:
+					modifyDeploymentAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, o, "varmor-default-test", id, false)
+				case *appsv1.StatefulSet:
+					modifyStatefulSetAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, o, "varmor-default-test", id, false)
+				case *appsv1.DaemonSet:
+					modifyDaemonSetAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, o, "varmor-default-test", id, false)
+				}
+
+				podSpec := securityPodSpec(obj)
+				names := make([]string, 0, len(podSpec.Containers))
+				for _, c := range podSpec.Containers {
+					names = append(names, c.Name)
+				}
+				if tc.wantProxy {
+					require.Contains(t, names, proxyContainer.Name)
+					require.Len(t, podSpec.InitContainers, 1)
+					require.Equal(t, proxyInitContainer.Name, podSpec.InitContainers[0].Name)
+				} else {
+					require.NotContains(t, names, proxyContainer.Name)
+					require.Empty(t, podSpec.InitContainers)
+					require.Equal(t, []string{"web", "logger"}, names)
+					annotations := securityTemplateAnnotations(obj)
+					require.NotContains(t, annotations, "pod.networkproxy.security.beta.varmor.org")
+				}
+			})
+		}
+	}
+}
+
+// TestModifyWorkloads_NetworkProxyTargetContainersNarrowing covers the
+// transition NetworkProxyTargetPresent documents: a template that already
+// carries the injected sidecar loses it once target.containers stops matching,
+// because the cleanup pass runs before the gate.
+func TestModifyWorkloads_NetworkProxyTargetContainersNarrowing(t *testing.T) {
+	deploy := &appsv1.Deployment{
+		Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					"pod.networkproxy.security.beta.varmor.org": "localhost/varmor-default-test",
+				}},
+				Spec: corev1.PodSpec{
+					Containers:     []corev1.Container{{Name: "web"}, proxyContainer},
+					InitContainers: []corev1.Container{proxyInitContainer},
+					Volumes:        []corev1.Volume{proxyVolume},
+				},
+			},
+		},
+	}
+	// The policy used to target "web"; it now targets a container the template
+	// does not have.
+	target := varmor.Target{Kind: "Deployment", Containers: []string{"api"}}
+	id := AuditPolicyIdentity{Kind: "VarmorPolicy", Name: "test", Namespace: "default"}
+
+	modifyDeploymentAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, deploy,
+		"varmor-default-test", id, false)
+
+	podSpec := securityPodSpec(deploy)
+	names := make([]string, 0, len(podSpec.Containers))
+	for _, c := range podSpec.Containers {
+		names = append(names, c.Name)
+	}
+	require.Equal(t, []string{"web"}, names)
+	require.Empty(t, podSpec.InitContainers)
+	require.Empty(t, podSpec.Volumes)
+	require.NotContains(t, deploy.Spec.Template.Annotations, "pod.networkproxy.security.beta.varmor.org")
+}
+
+// securityTemplateAnnotations returns a workload's pod template annotations.
+func securityTemplateAnnotations(obj interface{}) map[string]string {
+	switch o := obj.(type) {
+	case *appsv1.Deployment:
+		return o.Spec.Template.Annotations
+	case *appsv1.StatefulSet:
+		return o.Spec.Template.Annotations
+	case *appsv1.DaemonSet:
+		return o.Spec.Template.Annotations
+	default:
+		panic("unexpected workload")
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"gotest.tools/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
@@ -1216,4 +1217,73 @@ func Test_buildPatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuildNativePatch_NetworkProxyTargetContainersGate checks the template
+// gate: no listed container means no patch; one match injects for the whole pod.
+func TestBuildNativePatch_NetworkProxyTargetContainersGate(t *testing.T) {
+	newDeploy := func() *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "np-target", Namespace: "test"},
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{Name: "web", Image: "demo:web"},
+							{Name: "logger", Image: "demo:logger"},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("no listed container present gets no sidecar", func(t *testing.T) {
+		deploy := newDeploy()
+		target := varmor.Target{Kind: "Deployment", Name: "np-target", Containers: []string{"api"}}
+		patch, err := buildNativePatch(deploy, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, !strings.Contains(patch, "/spec/containers"), "no sidecar may be appended: %s", patch)
+		assert.Assert(t, !strings.Contains(patch, "/spec/initContainers"), "no init container may be appended: %s", patch)
+		assert.Assert(t, !strings.Contains(patch, "/spec/volumes"), "no volumes may be added: %s", patch)
+		assertPatchApplies(t, deploy, patch)
+	})
+
+	t.Run("one listed container injects the whole pod", func(t *testing.T) {
+		deploy := newDeploy()
+		target := varmor.Target{Kind: "Deployment", Name: "np-target", Containers: []string{"web"}}
+		patch, err := buildNativePatch(deploy, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, patch != "", "template with a listed container must be injected")
+
+		// The sidecar is appended exactly once; an append cannot drop the
+		// existing containers, so no decode is needed.
+		assert.Equal(t, strings.Count(patch, "/spec/containers/-"), 1)
+		assert.Assert(t, strings.Contains(patch, `"name": "varmor-network-proxy"`))
+		assertPatchApplies(t, deploy, patch)
+	})
+
+	t.Run("empty target list keeps all-containers behavior", func(t *testing.T) {
+		deploy := newDeploy()
+		target := varmor.Target{Kind: "Deployment", Name: "np-target"}
+		patch, err := buildNativePatch(deploy, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, patch != "", "empty target.containers must target every container")
+	})
+
+	t.Run("reserved vArmor names are never targets", func(t *testing.T) {
+		deploy := newDeploy()
+		deploy.Spec.Template.Spec.Containers = []corev1.Container{
+			{Name: "varmor-network-proxy", Image: "demo:proxy"},
+			{Name: "varmor-network-proxy-init", Image: "demo:init"},
+		}
+		target := varmor.Target{Kind: "Deployment", Name: "np-target", Containers: []string{"varmor-network-proxy-init"}}
+		patch, err := buildNativePatch(deploy, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, !strings.Contains(patch, "/spec/containers/-"), "reserved names must not trigger injection: %s", patch)
+	})
 }
