@@ -298,8 +298,11 @@ func buildPodTemplatePatch(ref workload.PodTemplateRef, e varmortypes.Enforcer,
 		}
 
 		// NetworkProxy MITM: inject CA bundle volumeMount + env vars
-		// into target containers when MITM is enabled on the policy.
-		if (e&varmortypes.NetworkProxy) != 0 && container.Name != "varmor-network-proxy" &&
+		// into target containers when MITM is enabled on the policy. The
+		// reserved names are skipped too, matching applyMITMToTargetContainers
+		// in the reconcile path.
+		if (e&varmortypes.NetworkProxy) != 0 &&
+			container.Name != "varmor-network-proxy" && container.Name != "varmor-network-proxy-init" &&
 			networkProxyConfig != nil && networkProxyConfig.MITM != nil && len(networkProxyConfig.MITM.Domains) > 0 {
 			jsonPatch += buildNetworkProxyMITMTargetPatch(templatePath, container, index)
 		}

@@ -1287,3 +1287,26 @@ func TestBuildNativePatch_NetworkProxyTargetContainersGate(t *testing.T) {
 		assert.Assert(t, !strings.Contains(patch, "/spec/containers/-"), "reserved names must not trigger injection: %s", patch)
 	})
 }
+
+// TestBuildNativePatch_NetworkProxyMITMSkipsReservedInitName verifies the MITM
+// target loop skips the reserved init-container name, matching
+// applyMITMToTargetContainers in the reconcile path.
+func TestBuildNativePatch_NetworkProxyMITMSkipsReservedInitName(t *testing.T) {
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "np-mitm-reserved", Namespace: "test"},
+		Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "varmor-network-proxy-init", Image: "demo:init"}},
+				},
+			},
+		},
+	}
+	mitmConfig := &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"example.test"}}}
+	patch, err := buildNativePatch(deploy, "NetworkProxy", varmor.EnhanceProtectMode,
+		varmor.Target{Kind: "Deployment", Name: "np-mitm-reserved"}, mitmConfig,
+		"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
+	assert.NilError(t, err)
+	assert.Assert(t, !strings.Contains(patch, "/spec/containers/0/"), "reserved init name must not receive MITM ops: %s", patch)
+	assertPatchApplies(t, deploy, patch)
+}
