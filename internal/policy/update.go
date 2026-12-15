@@ -564,6 +564,22 @@ func NetworkProxyTargetPresent(containers []coreV1.Container, targetContainers [
 	return false
 }
 
+// preserveNilAnnotations returns a writable annotations map and restores nil on
+// return when the map is still empty. reflect.DeepEqual treats nil and empty
+// maps as different, and updateWorkloadAnnotationsAndEnv rolls the workload on
+// any difference.
+func preserveNilAnnotations(tpl *coreV1.PodTemplateSpec) (restore func()) {
+	if tpl.Annotations != nil {
+		return func() {}
+	}
+	tpl.Annotations = make(map[string]string)
+	return func() {
+		if len(tpl.Annotations) == 0 {
+			tpl.Annotations = nil
+		}
+	}
+}
+
 func modifyDeploymentAnnotationsAndEnv(
 	enforcer string,
 	mode varmor.VarmorPolicyMode,
@@ -656,10 +672,8 @@ func modifyDeploymentAnnotationsAndEnv(
 		}
 	}
 
-	// Add the modification time to annotation
-	if deploy.Spec.Template.Annotations == nil {
-		deploy.Spec.Template.Annotations = make(map[string]string)
-	}
+	restoreAnnotations := preserveNilAnnotations(&deploy.Spec.Template)
+	defer restoreAnnotations()
 
 	if profileName == "" {
 		return
@@ -884,10 +898,8 @@ func modifyStatefulSetAnnotationsAndEnv(
 		}
 	}
 
-	// Add the modification time to annotation
-	if stateful.Spec.Template.Annotations == nil {
-		stateful.Spec.Template.Annotations = make(map[string]string)
-	}
+	restoreAnnotations := preserveNilAnnotations(&stateful.Spec.Template)
+	defer restoreAnnotations()
 
 	if profileName == "" {
 		return
@@ -1112,10 +1124,8 @@ func modifyDaemonSetAnnotationsAndEnv(
 		}
 	}
 
-	// Add the modification time to annotation
-	if daemon.Spec.Template.Annotations == nil {
-		daemon.Spec.Template.Annotations = make(map[string]string)
-	}
+	restoreAnnotations := preserveNilAnnotations(&daemon.Spec.Template)
+	defer restoreAnnotations()
 
 	if profileName == "" {
 		return
