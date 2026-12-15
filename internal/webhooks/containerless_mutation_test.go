@@ -66,11 +66,9 @@ func assertPatchApplies(t *testing.T, obj interface{}, patch string) {
 }
 
 // TestBuildNativePatch_ContainerlessTemplates covers built-in kinds whose
-// template has no app containers. Without the guard NetworkProxy appends to
-// spec/containers, which serializes to null for a zero-slice PodSpec (no
-// omitempty): the op cannot apply and the API server rejects the request even
-// under failurePolicy: Ignore. The patch must stay applyable with no
-// spec-level ops; MAC enforcers keep their historical metadata-only behavior.
+// template has no app containers: NetworkProxy would append to a null
+// spec/containers and the patch would be rejected. With nothing to protect the
+// patch must be empty rather than a metadata-only mutation.
 func TestBuildNativePatch_ContainerlessTemplates(t *testing.T) {
 	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", "Pod"} {
 		for _, enforcer := range []string{"NetworkProxy", "AppArmor", "BPF", "Seccomp", "AppArmorSeccomp"} {
@@ -79,11 +77,11 @@ func TestBuildNativePatch_ContainerlessTemplates(t *testing.T) {
 				patch, err := buildNativePatch(obj, enforcer, varmor.EnhanceProtectMode, target, nil,
 					"varmor-testns-test", varmorpolicy.AuditPolicyIdentity{}, false, true)
 				assert.NilError(t, err)
+				assert.Equal(t, patch, "", "containerless template must produce no patch at all")
 				assertPatchApplies(t, obj, patch)
 				// No injection target: no sidecar, init container, volume or
-				// per-container securityContext ops. Metadata-only prelude
-				// ops (e.g. /spec/template/metadata/annotations) remain.
-				for _, forbidden := range []string{"spec/containers", "spec/initContainers", "spec/volumes"} {
+				// per-container securityContext ops.
+				for _, forbidden := range []string{"spec/containers", "spec/initContainers", "spec/volumes", "mutatedAt"} {
 					assert.Assert(t, !strings.Contains(patch, forbidden), "containerless template must not patch %s: %s", forbidden, patch)
 				}
 			})
@@ -179,16 +177,10 @@ func decodeRawWorkload(t *testing.T, kind, raw string) (interface{}, varmor.Targ
 	}
 }
 
-// TestBuildNativePatch_RawJSONMissingSpec locks in the typed-decode
-// guarantee for admission payloads whose wire JSON omits spec, carries a
-// null/empty spec, or an explicit containers: null. Such shapes cannot reach
-// the patch builder as absent JSON nodes: decoding into the non-pointer
-// PodSpec struct (whose Containers field has no omitempty) materializes the
-// whole spec/template/spec chain on re-marshal, so the zero-container guard
-// in buildPodTemplatePatch keeps the NetworkProxy injection ops away while
-// the remaining metadata-only patch still applies. Switching the native
-// path to unstructured decoding (as the custom adapter path must use) would
-// break this assumption and re-introduce the missing-node rejection.
+// TestBuildNativePatch_RawJSONMissingSpec locks in the typed-decode guarantee:
+// an omitted or null spec/containers still materializes on re-marshal, so the
+// containerless guard applies. Switching this path to unstructured decoding (as
+// the custom adapter must) would break that assumption.
 func TestBuildNativePatch_RawJSONMissingSpec(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -263,6 +255,7 @@ func TestBuildNativePatch_RawJSONMissingSpec(t *testing.T) {
 			patch, err := buildNativePatch(obj, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 				"varmor-testns-test", varmorpolicy.AuditPolicyIdentity{}, false, true)
 			assert.NilError(t, err)
+			assert.Equal(t, patch, "", "containerless raw shape must produce an empty patch")
 			assertPatchApplies(t, obj, patch)
 			for _, forbidden := range []string{"spec/containers", "spec/initContainers", "spec/volumes"} {
 				assert.Assert(t, !strings.Contains(patch, forbidden), "containerless template must not patch %s: %s", forbidden, patch)

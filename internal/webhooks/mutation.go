@@ -185,56 +185,50 @@ func buildNativePatch(obj interface{}, enforcer string,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) (patch string, err error) {
 
-	var jsonPatch string
-	e := varmortypes.GetEnforcerType(enforcer)
-
-	// Every built-in kind exposes exactly one pod template at a fixed path.
-	// The root annotation map is ensured before the template-level ops so the
-	// operation order matches the historical per-kind switch exactly.
 	var ref workload.PodTemplateRef
+	var rootAnnotationsMissing bool
+	e := varmortypes.GetEnforcerType(enforcer)
 	switch target.Kind {
 	case "Deployment":
 		deploy := obj.(*appsv1.Deployment)
-		if deploy.Annotations == nil {
-			jsonPatch += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
-		}
+		rootAnnotationsMissing = deploy.Annotations == nil
 		ref = workload.PodTemplateRef{Path: workload.WorkloadTemplatePath, Template: &deploy.Spec.Template}
 	case "StatefulSet":
 		statefulSet := obj.(*appsv1.StatefulSet)
-		if statefulSet.Annotations == nil {
-			jsonPatch += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
-		}
+		rootAnnotationsMissing = statefulSet.Annotations == nil
 		ref = workload.PodTemplateRef{Path: workload.WorkloadTemplatePath, Template: &statefulSet.Spec.Template}
 	case "DaemonSet":
 		daemonSet := obj.(*appsv1.DaemonSet)
-		if daemonSet.Annotations == nil {
-			jsonPatch += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
-		}
+		rootAnnotationsMissing = daemonSet.Annotations == nil
 		ref = workload.PodTemplateRef{Path: workload.WorkloadTemplatePath, Template: &daemonSet.Spec.Template}
 	case "Pod":
 		pod := obj.(*corev1.Pod)
-		if pod.Annotations == nil {
-			jsonPatch += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
-		}
+		rootAnnotationsMissing = pod.Annotations == nil
 		ref = workload.PodTemplateRef{Path: workload.RootPath, Template: &corev1.PodTemplateSpec{ObjectMeta: pod.ObjectMeta, Spec: pod.Spec}}
 	default:
 		return "", fmt.Errorf("unsupported workload kind %q", target.Kind)
 	}
 
-	// A nested workload template owns its own annotations map; a root Pod
-	// (ref.Path == "") shares the object-level map ensured above, so only a
-	// non-empty template path (the apps/v1 workload kinds) seeds a
-	// template-level map here. The op must precede the
-	// enforcer ops because their "replace" children require the parent map to
-	// already exist (RFC 6902). This reproduces the historical per-kind
-	// switch op-for-op and keeps Pod from adding the same map twice.
+	// Build the injection first. When there is none (no targeted container, or
+	// every container opted out), leave the object untouched instead of emitting
+	// a metadata-only patch that would count as a mutation.
+	injection := buildPodTemplatePatch(ref, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
+	if injection == "" {
+		return "", nil
+	}
+
+	var jsonPatch string
+	if rootAnnotationsMissing {
+		jsonPatch += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
+	}
+
+	// Nested workloads own a template-level annotations map; the op must precede
+	// the enforcer ops, whose "replace" children need that parent to exist.
 	if ref.Path != "" && ref.Template.Annotations == nil {
 		jsonPatch += fmt.Sprintf(`{"op": "add", "path": "%s/metadata/annotations", "value": {}},`, ref.Path)
 	}
 
-	jsonPatch += buildPodTemplatePatch(ref, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
-
-	return finalizePatch(jsonPatch), nil
+	return finalizePatch(jsonPatch + injection), nil
 }
 
 // finalizePatch closes a JSON Patch operation list: it appends the mutatedAt
