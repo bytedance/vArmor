@@ -763,6 +763,19 @@ func (s *capturingLogSink) Error(error, string, ...interface{})    {}
 func (s *capturingLogSink) WithValues(...interface{}) logr.LogSink { return s }
 func (s *capturingLogSink) WithName(string) logr.LogSink           { return s }
 
+// TestBuildPatch_CustomNoProtectionYieldsNoMutation checks that a custom
+// workload whose templates all miss target.containers is left unmutated: no
+// metadata priming and no mutatedAt.
+func TestBuildPatch_CustomNoProtectionYieldsNoMutation(t *testing.T) {
+	u := multiTemplateObject(t, false)
+	target := varmor.Target{Kind: "MultiTemplateCR", Name: "cr", Containers: []string{"api"}}
+
+	patch, err := buildCustomPatch(u, newMultiTemplateFake(), "AppArmorSeccomp", varmor.EnhanceProtectMode,
+		target, nil, "varmor-test-cr", varmorpolicy.AuditPolicyIdentity{}, false, true)
+	assert.NilError(t, err)
+	assert.Equal(t, patch, "", "all containers miss target.containers: no protection op, no mutation")
+}
+
 // TestMatchAndPatch_ClusterScopedResourceGate covers the impossible cell:
 // a namespaced VarmorPolicy against a cluster-scoped object (Namespace="")
 // fails open with an actionable warning, while Kind mismatches, ordinary

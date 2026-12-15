@@ -129,14 +129,10 @@ func deserializeCustomWorkload(request *admissionv1.AdmissionRequest, a workload
 	return obj, nil
 }
 
-// buildCustomPatch renders the JSON Patch for a custom resource. The adapter
-// is already resolved by matchAndPatchCustom, so it directly supplies the pod
-// templates; overlapping template pointers are guarded, the object- and
-// template-level metadata maps are ensured, and then each template's
-// per-container injection is delegated to the shared buildPodTemplatePatch.
-// All failures (malformed templates, overlapping or invalid pointers) return
-// errors; the custom dispatch path logs and counts them, then fails open
-// (returns nil) so the object is admitted unmutated rather than denied.
+// buildCustomPatch renders the JSON Patch for a custom resource. Each template
+// that injects contributes its own metadata priming plus the shared
+// buildPodTemplatePatch ops; errors are logged, counted and failed open by the
+// caller.
 func buildCustomPatch(obj *unstructured.Unstructured, adapter workload.Adapter, enforcer string,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) (patch string, err error) {
@@ -151,22 +147,10 @@ func buildCustomPatch(obj *unstructured.Unstructured, adapter workload.Adapter, 
 		return "", nil
 	}
 
-	var jsonPatch string
-	if _, ok := obj.Object["metadata"].(map[string]interface{}); !ok {
-		jsonPatch += `{"op": "add", "path": "/metadata", "value": {}},`
-	}
-
-	// The object-level (root) annotations map is always ensured first. nil-ness
-	// (rather than len) is checked to preserve the exact pre-refactor output.
-	if obj.GetAnnotations() == nil {
-		jsonPatch += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
-	}
-
-	// One patch set is emitted per pod template; a custom resource may carry
-	// several, so their pointers must be distinct and non-overlapping.
-	// hasEligibleTemplate stays false when every ref is skipped, so the
-	// pre-loop metadata priming ops can't produce a protection-free mutation.
-	var hasEligibleTemplate bool
+	// Accumulate ops only for templates that produce them: their metadata
+	// priming followed by the injection. No template ops means nothing to
+	// mutate, so no metadata-only patch is emitted.
+	var templateOps string
 	for index, ref := range refs {
 		if ref.Template == nil {
 			return "", fmt.Errorf("template at %q is nil", ref.Path)
@@ -180,50 +164,49 @@ func buildCustomPatch(obj *unstructured.Unstructured, adapter workload.Adapter, 
 		if err != nil {
 			return "", err
 		}
-		// Skip templates with no usable spec.containers: the NetworkProxy
-		// add-ops would target non-existent nodes, and an unapplyable patch
-		// is rejected even under failurePolicy: Ignore. The raw node is
-		// checked because the decoded struct cannot distinguish an absent
-		// spec from empty containers.
-		containers, found, nestedErr := unstructured.NestedSlice(template, "spec", "containers")
-		if nestedErr != nil || !found || len(containers) == 0 {
+
+		injection := buildPodTemplatePatch(ref, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
+		if injection == "" {
 			continue
 		}
-		hasEligibleTemplate = true
-		if ref.Path != "" {
-			// Both parent nodes are ensured through unstructured map checks
-			// here so the shared buildPodTemplatePatch stays injection-only.
-			// A missing metadata node implies a missing annotations node too;
-			// reading a nil map is safe, so the second check works regardless
-			// of which branch just ran.
-			metadata, hasMetadata := template["metadata"].(map[string]interface{})
-			if !hasMetadata {
-				path, err := json.Marshal(ref.Path + "/metadata")
-				if err != nil {
-					return "", err
-				}
-				jsonPatch += fmt.Sprintf(`{"op": "add", "path": %s, "value": {}},`, path)
-			}
-			// Type-assert rather than test key presence: "annotations": null
-			// keeps the key but isn't traversable, so child ops would fail
-			// to apply and the request is rejected even under Ignore. The
-			// priming add overwrites null with an empty map.
-			if _, ok := metadata["annotations"].(map[string]interface{}); !ok {
-				path, err := json.Marshal(ref.Path + "/metadata/annotations")
-				if err != nil {
-					return "", err
-				}
-				jsonPatch += fmt.Sprintf(`{"op": "add", "path": %s, "value": {}},`, path)
-			}
-		}
-		jsonPatch += buildPodTemplatePatch(ref, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
+
+		templateOps += primeTemplateMetadataPatch(template, ref.Path) + injection
 	}
 
-	// All refs skipped: drop the pre-loop metadata priming ops so the object
-	// stays unmutated and the caller records patch_skipped_unconfined.
-	if !hasEligibleTemplate {
+	if templateOps == "" {
 		return "", nil
 	}
 
-	return finalizePatch(jsonPatch), nil
+	// Object-level ops, emitted once; finalizePatch's mutatedAt replaces an
+	// annotation in this map.
+	var objectOps string
+	if _, ok := obj.Object["metadata"].(map[string]interface{}); !ok {
+		objectOps += `{"op": "add", "path": "/metadata", "value": {}},`
+	}
+	if obj.GetAnnotations() == nil {
+		objectOps += `{"op": "add", "path": "/metadata/annotations", "value": {}},`
+	}
+
+	return finalizePatch(objectOps + templateOps), nil
+}
+
+// primeTemplateMetadataPatch ensures a template's metadata and annotations
+// objects exist, since child ops cannot traverse a missing node. Type assertion
+// (not key presence) also replaces null or wrongly-typed nodes with an empty
+// map. An empty path is a root Pod, covered by the object-level ops.
+func primeTemplateMetadataPatch(template map[string]interface{}, path string) string {
+	if path == "" {
+		return ""
+	}
+
+	var priming string
+	metadata, hasMetadata := template["metadata"].(map[string]interface{})
+	if !hasMetadata {
+		priming += fmt.Sprintf(`{"op": "add", "path": %s, "value": {}},`, jsonString(path+"/metadata"))
+	}
+	// A nil metadata map reads safely, so both parent ops are emitted.
+	if _, ok := metadata["annotations"].(map[string]interface{}); !ok {
+		priming += fmt.Sprintf(`{"op": "add", "path": %s, "value": {}},`, jsonString(path+"/metadata/annotations"))
+	}
+	return priming
 }

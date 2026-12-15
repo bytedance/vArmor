@@ -188,7 +188,8 @@ func Test_buildPatch(t *testing.T) {
 			mode:             varmor.EnhanceProtectMode,
 			bpfExclusiveMode: false,
 			apparmorGA:       false,
-			expectedResult:   `[{"op": "add", "path": "/metadata/annotations", "value": {}},{"op": "replace", "path": "/metadata/annotations/webhook.varmor.org~1mutatedAt", "value": "TIME_STRING"}]`,
+			// Nothing to protect: the patch must be empty.
+			expectedResult: ``,
 			rawTarget: []byte(`
     kind: Deployment
     name: 1.1-test`),
@@ -234,7 +235,8 @@ func Test_buildPatch(t *testing.T) {
 			enforcer:         "AppArmor",
 			bpfExclusiveMode: false,
 			apparmorGA:       false,
-			expectedResult:   `[{"op": "add", "path": "/metadata/annotations", "value": {}},{"op": "replace", "path": "/metadata/annotations/webhook.varmor.org~1mutatedAt", "value": "TIME_STRING"}]`,
+			// Only the targeted container opts out: the patch must be empty.
+			expectedResult: ``,
 			rawTarget: []byte(`
     kind: Deployment
     name: 1.1-test
@@ -851,7 +853,8 @@ func Test_buildPatch(t *testing.T) {
 			mode:             varmor.EnhanceProtectMode,
 			bpfExclusiveMode: false,
 			apparmorGA:       false,
-			expectedResult:   `[{"op": "add", "path": "/metadata/annotations", "value": {}},{"op": "replace", "path": "/metadata/annotations/webhook.varmor.org~1mutatedAt", "value": "TIME_STRING"}]`,
+			// Already seccomp-unconfined: the patch must be empty.
+			expectedResult: ``,
 			rawTarget: []byte(`
     kind: Deployment
     name: 1.1-test`),
