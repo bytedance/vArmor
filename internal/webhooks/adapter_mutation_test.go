@@ -828,3 +828,66 @@ func TestMatchAndPatch_ClusterScopedResourceGate(t *testing.T) {
 		assert.Equal(t, len(sink.infoMessages), 0)
 	})
 }
+
+// multiTemplateObjectWithNames builds a two-template custom workload with
+// distinct container names per template.
+func multiTemplateObjectWithNames(t *testing.T, nameA, nameB string) *unstructured.Unstructured {
+	t.Helper()
+	u := &unstructured.Unstructured{}
+	assert.NilError(t, json.Unmarshal([]byte(fmt.Sprintf(`{
+		"apiVersion":%q,
+		"kind":%q,
+		"metadata":{"name":"cr"},
+		"spec":{"groups":{
+			"a":{"spec":{"containers":[{"name":%q,"image":"demo"}]}},
+			"b":{"spec":{"containers":[{"name":%q,"image":"demo"}]}}
+		}}}`, multiTemplateGVK.GroupVersion().String(), multiTemplateGVK.Kind, nameA, nameB)), u))
+	u.SetGroupVersionKind(multiTemplateGVK)
+	return u
+}
+
+// TestBuildPatch_CustomNetworkProxyTargetContainersPerTemplate checks that only
+// templates containing a listed container are injected.
+func TestBuildPatch_CustomNetworkProxyTargetContainersPerTemplate(t *testing.T) {
+	t.Run("only the matching template is injected", func(t *testing.T) {
+		u := multiTemplateObjectWithNames(t, "web", "logger")
+		target := varmor.Target{Kind: "MultiTemplateCR", Name: "cr", Containers: []string{"web"}}
+
+		patch, err := buildCustomPatch(u, newMultiTemplateFake(), "NetworkProxy", varmor.EnhanceProtectMode,
+			target, nil, "varmor-test-cr", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, patch != "", "the matching template must produce a patch")
+		assert.Assert(t, strings.Contains(patch, "/spec/groups/a/"), "template a (web) must be patched: %s", patch)
+		assert.Assert(t, !strings.Contains(patch, "/spec/groups/b/spec/"), "template b (logger) must receive no injection ops: %s", patch)
+
+		after := applyAdapterPatch(t, u, patch)
+		containersA, _, err := unstructured.NestedSlice(after.Object, "spec", "groups", "a", "spec", "containers")
+		assert.NilError(t, err)
+		assert.Equal(t, len(containersA), 2, "matching template gets the sidecar")
+		containersB, _, err := unstructured.NestedSlice(after.Object, "spec", "groups", "b", "spec", "containers")
+		assert.NilError(t, err)
+		assert.Equal(t, len(containersB), 1, "non-matching template is untouched")
+	})
+
+	t.Run("no template contains a listed container gets no sidecar", func(t *testing.T) {
+		u := multiTemplateObjectWithNames(t, "web", "logger")
+		target := varmor.Target{Kind: "MultiTemplateCR", Name: "cr", Containers: []string{"api"}}
+
+		patch, err := buildCustomPatch(u, newMultiTemplateFake(), "NetworkProxy", varmor.EnhanceProtectMode,
+			target, nil, "varmor-test-cr", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, !strings.Contains(patch, "varmor-network-proxy"), "no sidecar may be injected: %s", patch)
+		assert.Assert(t, !strings.Contains(patch, "/initContainers"), "no init container may be appended: %s", patch)
+	})
+
+	t.Run("empty target list keeps injecting every template", func(t *testing.T) {
+		u := multiTemplateObjectWithNames(t, "web", "logger")
+		target := varmor.Target{Kind: "MultiTemplateCR", Name: "cr"}
+
+		patch, err := buildCustomPatch(u, newMultiTemplateFake(), "NetworkProxy", varmor.EnhanceProtectMode,
+			target, nil, "varmor-test-cr", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		assert.NilError(t, err)
+		assert.Assert(t, strings.Contains(patch, "/spec/groups/a/spec/initContainers"))
+		assert.Assert(t, strings.Contains(patch, "/spec/groups/b/spec/initContainers"))
+	})
+}
