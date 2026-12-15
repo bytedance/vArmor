@@ -308,6 +308,12 @@ func buildPodTemplatePatch(ref workload.PodTemplateRef, e varmortypes.Enforcer,
 			key := fmt.Sprintf("container.bpf.security.beta.varmor.org/%s", container.Name)
 			if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
 				jsonPatch += buildBpfPatch(appArmorGA, templatePath, bpfExclusiveMode, profileName, container, index)
+				if bpfExclusiveMode && appArmorGA && container.SecurityContext == nil {
+					// Sync the in-memory copy with the add above so AppArmor
+					// and Seccomp skip their own add; a duplicate add replaces
+					// the object and wipes appArmorProfile.
+					container.SecurityContext = &corev1.SecurityContext{}
+				}
 			}
 		}
 		// AppArmor

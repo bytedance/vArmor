@@ -15,18 +15,71 @@
 package webhooks
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	yaml "gopkg.in/yaml.v3"
 	"gotest.tools/assert"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	varmorpolicy "github.com/bytedance/vArmor/internal/policy"
 )
+
+// applyNativePatch applies patch to a JSON serialization of obj, so tests can
+// assert the resulting object rather than the patch string.
+func applyNativePatch(t *testing.T, obj interface{}, patch string) []byte {
+	t.Helper()
+	assert.Assert(t, patch != "", "expected a non-empty patch")
+	raw, err := json.Marshal(obj)
+	assert.NilError(t, err)
+	decoded, err := jsonpatch.DecodePatch([]byte(patch))
+	assert.NilError(t, err)
+	applied, err := decoded.Apply(raw)
+	assert.NilError(t, err)
+	return applied
+}
+
+// TestBuildNativePatch_BPFExclusiveGA_SeccompKeepsUnconfined is the regression:
+// a second "add securityContext {}" replaces the object and wipes
+// appArmorProfile. Both fields must survive.
+func TestBuildNativePatch_BPFExclusiveGA_SeccompKeepsUnconfined(t *testing.T) {
+	for _, mode := range []varmor.VarmorPolicyMode{varmor.EnhanceProtectMode, varmor.RuntimeDefaultMode} {
+		t.Run(string(mode), func(t *testing.T) {
+			deploy := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "bpf-seccomp", Namespace: "test"},
+				Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{{Name: "app", Image: "demo:latest"}},
+						},
+					},
+				},
+			}
+			target := varmor.Target{Kind: "Deployment", Name: "bpf-seccomp"}
+
+			patch, err := buildNativePatch(deploy, "BPFSeccomp", mode, target, nil,
+				"varmor-test-ns-bpf", varmorpolicy.AuditPolicyIdentity{}, true, true)
+			assert.NilError(t, err)
+			assert.Assert(t, strings.Count(patch, `"op": "add", "path": "/spec/template/spec/containers/0/securityContext"`) == 1,
+				"securityContext parent must be added exactly once: %s", patch)
+
+			applied := applyNativePatch(t, deploy, patch)
+			got := &appsv1.Deployment{}
+			assert.NilError(t, json.Unmarshal(applied, got))
+			sc := got.Spec.Template.Spec.Containers[0].SecurityContext
+			assert.Assert(t, sc != nil, "securityContext must exist after patch")
+			assert.Assert(t, sc.AppArmorProfile != nil, "appArmorProfile must survive")
+			assert.Equal(t, sc.AppArmorProfile.Type, corev1.AppArmorProfileTypeUnconfined)
+			assert.Assert(t, sc.SeccompProfile != nil, "seccompProfile must be present")
+		})
+	}
+}
 
 func Test_buildPatch(t *testing.T) {
 	testCases := []struct {
