@@ -1,14 +1,26 @@
 package ipwatcher
 
 import (
+	"fmt"
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 )
+
+// unwrapTombstone returns the object carried by a delete event. When the
+// informer misses a delete, it delivers the last known state of the object
+// wrapped in a cache.DeletedFinalStateUnknown tombstone.
+func unwrapTombstone(obj interface{}) interface{} {
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		return tombstone.Obj
+	}
+	return obj
+}
 
 func (i *IPWatcher) updatePod(oldObj, newObj interface{}) {
 	logger := i.log.WithName("UpdateFunc()")
@@ -38,7 +50,12 @@ func (i *IPWatcher) updatePod(oldObj, newObj interface{}) {
 
 func (i *IPWatcher) deletePod(obj interface{}) {
 	logger := i.log.WithName("DeleteFunc()")
-	pod := obj.(*corev1.Pod)
+	obj = unwrapTombstone(obj)
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		logger.Error(fmt.Errorf("unexpected object type %T", obj), "illegal object")
+		return
+	}
 
 	if len(pod.Status.PodIPs) != 0 {
 		logger.V(2).Info("pod deleted", "pod", pod)
@@ -124,7 +141,12 @@ func (i *IPWatcher) updateService(oldObj, newObj interface{}) {
 
 func (i *IPWatcher) deleteService(obj interface{}) {
 	logger := i.log.WithName("DeleteFunc()")
-	svc := obj.(*corev1.Service)
+	obj = unwrapTombstone(obj)
+	svc, ok := obj.(*corev1.Service)
+	if !ok {
+		logger.Error(fmt.Errorf("unexpected object type %T", obj), "illegal object")
+		return
+	}
 
 	if len(svc.Spec.ClusterIPs) != 0 {
 		logger.V(2).Info("service deleted", "service", svc)
@@ -257,7 +279,12 @@ func (i *IPWatcher) updateEndpointSlice(oldObj, newObj interface{}) {
 
 func (i *IPWatcher) deleteEndpointSlice(obj interface{}) {
 	logger := i.log.WithName("DeleteFunc()")
-	eps := obj.(*discoveryv1.EndpointSlice)
+	obj = unwrapTombstone(obj)
+	eps, ok := obj.(*discoveryv1.EndpointSlice)
+	if !ok {
+		logger.Error(fmt.Errorf("unexpected object type %T", obj), "illegal object")
+		return
+	}
 
 	if _, ok := eps.Labels["kubernetes.io/service-name"]; ok && len(eps.Endpoints) != 0 {
 		logger.V(2).Info("endpointslice deleted", "endpointslice", eps)
