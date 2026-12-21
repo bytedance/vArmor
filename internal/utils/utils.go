@@ -24,7 +24,6 @@ import (
 	"math/rand"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	types "k8s.io/apimachinery/pkg/types"
+	kversion "k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -250,21 +250,26 @@ func GinLogger() gin.HandlerFunc {
 	})
 }
 
+// KubeVersionAtLeast reports whether versionInfo is at least the given
+// major.minor release. The API server reports Minor with a trailing "+" for
+// distribution builds (e.g. "30+"), which ParseMajorMinor accepts.
+func KubeVersionAtLeast(versionInfo *version.Info, minMajor, minMinor uint) (bool, error) {
+	v, err := kversion.ParseMajorMinor(versionInfo.Major + "." + versionInfo.Minor)
+	if err != nil {
+		return false, err
+	}
+	return v.AtLeast(kversion.MajorMinor(minMajor, minMinor)), nil
+}
+
 func IsAppArmorGA(versionInfo *version.Info) (bool, error) {
-	major, err := strconv.Atoi(versionInfo.Major)
-	if err != nil {
-		return false, err
-	}
+	return KubeVersionAtLeast(versionInfo, 1, 30)
+}
 
-	minor, err := strconv.Atoi(strings.TrimRight(versionInfo.Minor, "+"))
-	if err != nil {
-		return false, err
-	}
-
-	if major <= 1 && minor < 30 {
-		return false, nil
-	}
-	return true, nil
+// IsMatchConditionsSupported applies the conservative Kubernetes 1.30 floor.
+// On 1.28/1.29 the field is beta and can be disabled via the feature gate, in
+// which case the API server silently drops conditions; 1.30+ is GA.
+func IsMatchConditionsSupported(versionInfo *version.Info) (bool, error) {
+	return KubeVersionAtLeast(versionInfo, 1, 30)
 }
 
 func RemoveArmorProfileFinalizers(i varmorinterface.CrdV1beta1Interface, namespace, name string) error {

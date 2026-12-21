@@ -19,11 +19,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 
 	goversion "github.com/hashicorp/go-version"
 	"k8s.io/apimachinery/pkg/version"
+
+	varmorutils "github.com/bytedance/vArmor/internal/utils"
 )
 
 const (
@@ -111,18 +112,13 @@ func isLSMSupported(lsm string) (bool, error) {
 }
 
 func isSeccompSupported(versionInfo *version.Info) (bool, error) {
-	major, err := strconv.Atoi(versionInfo.Major)
+	supported, err := varmorutils.KubeVersionAtLeast(versionInfo, 1, 19)
 	if err != nil {
 		return false, err
 	}
-
-	minor, err := strconv.Atoi(strings.TrimRight(versionInfo.Minor, "+"))
-	if err != nil {
-		return false, err
-	}
-
-	if major <= 1 && minor < 19 {
-		return false, fmt.Errorf("the current version of Kubernetes is v%d.%d", major, minor)
+	if !supported {
+		return false, fmt.Errorf("the current version of Kubernetes is v%s.%s",
+			versionInfo.Major, strings.TrimRight(versionInfo.Minor, "+"))
 	}
 	return true, nil
 }
