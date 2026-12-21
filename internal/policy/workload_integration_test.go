@@ -153,8 +153,9 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 
 			// Seed conflicting reserved items and a business sidecar. Check
 			// the persisted lists after both injection and cleanup.
-			_, err = api.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"template":{"spec":{
-              "containers":[{"name":"app","image":"demo:2","env":[{"name":"SSL_CERT_FILE","valueFrom":{"secretKeyRef":{"name":"custom","key":"cert"}}}],
+			_, err = api.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"template":{
+              "metadata":{"annotations":{"container.apparmor.security.beta.kubernetes.io/app":"runtime/default"}},
+              "spec":{"containers":[{"name":"app","image":"demo:2","env":[{"name":"SSL_CERT_FILE","valueFrom":{"secretKeyRef":{"name":"custom","key":"cert"}}}],
                 "volumeMounts":[{"name":"business","mountPath":"/etc/varmor/ca-bundle","subPath":"old"}]},
                 {"name":"varmor-network-proxy","image":"old","command":["old"]},{"name":"logger","image":"demo:3"}],
               "initContainers":[{"name":"setup","image":"demo:1"},{"name":"varmor-network-proxy-init","image":"old"}],
@@ -170,6 +171,9 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
 				checkCPU(obj)
+				annotations, _, err := unstructured.NestedStringMap(obj.Object, "spec", "template", "metadata", "annotations")
+				require.NoError(t, err)
+				require.NotContains(t, annotations, legacyAppArmorPrefix+"app")
 				spec, _, err := unstructured.NestedMap(obj.Object, "spec", "template", "spec")
 				require.NoError(t, err)
 				var result corev1.PodSpec

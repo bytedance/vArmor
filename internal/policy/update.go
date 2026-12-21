@@ -474,13 +474,18 @@ const (
 // Only mark settings we write. A pre-existing Unconfined setting belongs
 // to the user, even when the same container also has a BPF annotation.
 func applyBPFExclusive(annotations map[string]string, c *coreV1.Container) {
+	key := legacyAppArmorPrefix + c.Name
 	if !varmorconfig.AppArmorGA {
-		key := legacyAppArmorPrefix + c.Name
 		if annotations[key] != "unconfined" {
 			annotations[key] = "unconfined"
 			annotations[exclusivePrefix+c.Name] = "annotation"
 		}
 		return
+	}
+	// Kubernetes rejects conflicting AppArmor annotations and GA fields.
+	// Keep a matching, user-owned unconfined annotation across cleanup.
+	if annotations[key] != "unconfined" {
+		delete(annotations, key)
 	}
 	if c.SecurityContext == nil {
 		c.SecurityContext = &coreV1.SecurityContext{}

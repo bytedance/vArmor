@@ -137,3 +137,33 @@ func TestModifyPodTemplate_ProxyIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestModifyPodTemplate_BPFExclusiveLegacyAnnotationOnGA(t *testing.T) {
+	prev := varmorconfig.AppArmorGA
+	varmorconfig.AppArmorGA = true
+	t.Cleanup(func() { varmorconfig.AppArmorGA = prev })
+	for _, value := range []string{"runtime/default", "localhost/business", "unconfined"} {
+		t.Run(value, func(t *testing.T) {
+			tpl := &testDeployment().Spec.Template
+			const key = legacyAppArmorPrefix + "app"
+			tpl.Annotations = map[string]string{key: value, legacyAppArmorPrefix + "other": "runtime/default"}
+			tpl.Spec.Containers = append(tpl.Spec.Containers, corev1.Container{Name: "other"})
+			target := varmor.Target{Containers: []string{"app"}}
+			for _, profile := range []string{"profile", ""} {
+				require.NoError(t, modifyPodTemplate("BPF", varmor.RuntimeDefaultMode, target, nil, tpl, profile, AuditPolicyIdentity{}, profile != ""))
+				require.Equal(t, "runtime/default", tpl.Annotations[legacyAppArmorPrefix+"other"])
+				if value == "unconfined" {
+					require.Equal(t, value, tpl.Annotations[key])
+				} else {
+					require.NotContains(t, tpl.Annotations, key)
+				}
+				sc := tpl.Spec.Containers[0].SecurityContext
+				if profile != "" {
+					require.Equal(t, &corev1.AppArmorProfile{Type: "Unconfined"}, sc.AppArmorProfile)
+				} else {
+					require.Nil(t, sc.AppArmorProfile)
+				}
+			}
+		})
+	}
+}
