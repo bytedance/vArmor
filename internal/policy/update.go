@@ -328,7 +328,7 @@ var auditSinkEnvNames = map[string]bool{
 //     when the manager has no such metadata configured.
 func auditSinkEnvVars(profileName string, id AuditPolicyIdentity, proxyUID int64) []coreV1.EnvVar {
 	envs := []coreV1.EnvVar{
-		auditSinkNodeNameEnvVar,
+		*auditSinkNodeNameEnvVar.DeepCopy(),
 		{Name: "PROFILE_NAME", Value: profileName},
 		{Name: "POLICY_KIND", Value: id.Kind},
 		{Name: "POLICY_NAME", Value: id.Name},
@@ -396,7 +396,9 @@ func applyAuditToSidecar(containers []coreV1.Container, profileName string, id A
 			if !microVM {
 				containers[i].VolumeMounts = append(containers[i].VolumeMounts, proxyAuditALSVolumeMount)
 			}
-			containers[i].Env = append(containers[i].Env, auditDownwardAPIEnvVars...)
+			for j := range auditDownwardAPIEnvVars {
+				containers[i].Env = append(containers[i].Env, *auditDownwardAPIEnvVars[j].DeepCopy())
+			}
 			containers[i].Env = append(containers[i].Env, auditSinkEnvVars(profileName, id, proxyUID)...)
 			break
 		}
@@ -571,6 +573,60 @@ func preserveNilAnnotations(tpl *coreV1.PodTemplateSpec) (restore func()) {
 	}
 }
 
+const (
+	legacyAppArmorPrefix = "container.apparmor.security.beta.kubernetes.io/"
+	exclusivePrefix      = "bpf-exclusive.varmor.org/"
+)
+
+// Only mark settings we write. A pre-existing Unconfined setting belongs
+// to the user, even when the same container also has a BPF annotation.
+func applyBPFExclusive(annotations map[string]string, c *coreV1.Container) {
+	if !varmorconfig.AppArmorGA {
+		key := legacyAppArmorPrefix + c.Name
+		if annotations[key] != "unconfined" {
+			annotations[key] = "unconfined"
+			annotations[exclusivePrefix+c.Name] = "annotation"
+		}
+		return
+	}
+	if c.SecurityContext == nil {
+		c.SecurityContext = &coreV1.SecurityContext{}
+	}
+	if profile := c.SecurityContext.AppArmorProfile; profile == nil || profile.Type != coreV1.AppArmorProfileTypeUnconfined {
+		c.SecurityContext.AppArmorProfile = &coreV1.AppArmorProfile{Type: coreV1.AppArmorProfileTypeUnconfined}
+		annotations[exclusivePrefix+c.Name] = "field"
+	}
+}
+
+// The cluster version and exclusive-mode flag may have changed since injection.
+// Remove just the old override, never a subsequent user edit.
+func cleanupBPFExclusive(tpl *coreV1.PodTemplateSpec) {
+	for key, location := range tpl.Annotations {
+		name, ok := strings.CutPrefix(key, exclusivePrefix)
+		if !ok {
+			continue
+		}
+		switch location {
+		case "annotation":
+			if tpl.Annotations[legacyAppArmorPrefix+name] == "unconfined" {
+				delete(tpl.Annotations, legacyAppArmorPrefix+name)
+			}
+		case "field":
+			for _, c := range tpl.Spec.Containers {
+				if c.Name == name && c.SecurityContext != nil {
+					if p := c.SecurityContext.AppArmorProfile; p != nil && p.Type == coreV1.AppArmorProfileTypeUnconfined {
+						c.SecurityContext.AppArmorProfile = nil
+					}
+					break
+				}
+			}
+		default:
+			continue
+		}
+		delete(tpl.Annotations, key)
+	}
+}
+
 func modifyPodTemplate(
 	enforcer string,
 	mode varmor.VarmorPolicyMode,
@@ -625,7 +681,7 @@ func modifyPodTemplate(
 		if (e & varmortypes.AppArmor) != 0 {
 			if !varmorconfig.AppArmorGA {
 				// Below Kubernetes v1.30
-				if strings.HasPrefix(key, "container.apparmor.security.beta.kubernetes.io/") && value != "unconfined" {
+				if name, ok := strings.CutPrefix(key, legacyAppArmorPrefix); ok && value != "unconfined" && tpl.Annotations[exclusivePrefix+name] != "annotation" {
 					delete(tpl.Annotations, key)
 				}
 			} else {
@@ -663,6 +719,9 @@ func modifyPodTemplate(
 		}
 	}
 
+	if e&varmortypes.BPF != 0 {
+		cleanupBPFExclusive(tpl)
+	}
 	restoreAnnotations := preserveNilAnnotations(tpl)
 	defer restoreAnnotations()
 
@@ -670,78 +729,26 @@ func modifyPodTemplate(
 		return nil
 	}
 
-	// NetworkProxy
-	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(tpl.Spec.Containers, target.Containers) {
-		if value, ok := tpl.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
-			proxyUID := varmorconfig.DefaultProxyUID
-			proxyPort := varmorconfig.DefaultProxyPort
-			proxyAdminPort := varmorconfig.DefaultProxyAdminPort
-
-			if proxyConfig != nil {
-				if proxyConfig.ProxyUID != nil {
-					proxyUID = *proxyConfig.ProxyUID
-				}
-				if proxyConfig.ProxyPort != nil {
-					proxyPort = *proxyConfig.ProxyPort
-				}
-				if proxyConfig.ProxyAdminPort != nil {
-					proxyAdminPort = *proxyConfig.ProxyAdminPort
-				}
-			}
-
-			tpl.Annotations["pod.networkproxy.security.beta.varmor.org"] = fmt.Sprintf("localhost/%s", profileName)
-			// Add a init container
-			script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
-			proxyInitContainer.Command = []string{"sh", "-c", script}
-			tpl.Spec.InitContainers = append(tpl.Spec.InitContainers, proxyInitContainer)
-			// Add a proxy sidecar container
-			// Option B (kata): the sidecar always starts as root so the custom
-			// Envoy image entrypoint can run its runtime self-check and, on kata,
-			// bind the in-sidecar audit sink before dropping to the Envoy uid
-			// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
-			// harmless: the entrypoint drops to proxyUID immediately.
-			proxyContainer.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
-			proxyContainer.Resources = ResolveProxyResources(
-				proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
-			tpl.Spec.Containers = append(tpl.Spec.Containers, proxyContainer)
-			// Add a volume
-			proxyVolume.Secret.SecretName = profileName
-			tpl.Spec.Volumes = append(tpl.Spec.Volumes, proxyVolume)
-
-			// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
-			if isMITMEnabled(proxyConfig) {
-				applyMITMToSidecar(tpl.Spec.Containers)
-				applyMITMVolumes(&tpl.Spec.Volumes, profileName)
-				tpl.Spec.Containers = applyMITMToTargetContainers(tpl.Spec.Containers, target)
-			}
-			// Audit: add ALS socket hostPath volume + sidecar mount and
-			// Downward API Pod identity env vars. NetworkProxy violations always
-			// stream over gRPC ALS.
-			microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
-			applyAuditToSidecar(tpl.Spec.Containers, profileName, id, proxyUID, microVM)
-			applyAuditVolumes(&tpl.Spec.Volumes, microVM)
-		}
-	}
-
-	// Setting new annotations and seccomp context for AppArmor, BPF and Seccomp
+	// Configure application containers before appending the proxy sidecar.
 	for index, container := range tpl.Spec.Containers {
 		if len(target.Containers) != 0 && !varmorutils.InStringArray(container.Name, target.Containers) {
 			continue
 		}
 
 		// BPF
+		exclusive := false
 		if (e & varmortypes.BPF) != 0 {
 			key := fmt.Sprintf("container.bpf.security.beta.varmor.org/%s", container.Name)
 			if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
 				tpl.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
 				if bpfExclusiveMode {
-					key = fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					tpl.Annotations[key] = "unconfined"
+					exclusive = true
+					applyBPFExclusive(tpl.Annotations, &tpl.Spec.Containers[index])
 				}
 			}
 		}
 		// AppArmor
-		if (e & varmortypes.AppArmor) != 0 {
+		if !exclusive && (e&varmortypes.AppArmor) != 0 {
 			key := fmt.Sprintf("container.apparmor.security.beta.varmor.org/%s", container.Name)
 			if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
 				if !varmorconfig.AppArmorGA {
@@ -796,6 +803,63 @@ func modifyPodTemplate(
 			}
 		}
 	}
+
+	// NetworkProxy
+	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(tpl.Spec.Containers, target.Containers) {
+		if value, ok := tpl.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
+			proxyUID := varmorconfig.DefaultProxyUID
+			proxyPort := varmorconfig.DefaultProxyPort
+			proxyAdminPort := varmorconfig.DefaultProxyAdminPort
+
+			if proxyConfig != nil {
+				if proxyConfig.ProxyUID != nil {
+					proxyUID = *proxyConfig.ProxyUID
+				}
+				if proxyConfig.ProxyPort != nil {
+					proxyPort = *proxyConfig.ProxyPort
+				}
+				if proxyConfig.ProxyAdminPort != nil {
+					proxyAdminPort = *proxyConfig.ProxyAdminPort
+				}
+			}
+
+			tpl.Annotations["pod.networkproxy.security.beta.varmor.org"] = fmt.Sprintf("localhost/%s", profileName)
+			// Add a init container
+			script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
+			initContainer := proxyInitContainer.DeepCopy()
+			initContainer.Command = []string{"sh", "-c", script}
+			tpl.Spec.InitContainers = append(tpl.Spec.InitContainers, *initContainer)
+			// Add a proxy sidecar container
+			// Option B (kata): the sidecar always starts as root so the custom
+			// Envoy image entrypoint can run its runtime self-check and, on kata,
+			// bind the in-sidecar audit sink before dropping to the Envoy uid
+			// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
+			// harmless: the entrypoint drops to proxyUID immediately.
+			sidecar := proxyContainer.DeepCopy()
+			sidecar.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
+			sidecar.Resources = ResolveProxyResources(
+				proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
+			tpl.Spec.Containers = append(tpl.Spec.Containers, *sidecar)
+			// Add a volume
+			volume := proxyVolume.DeepCopy()
+			volume.Secret.SecretName = profileName
+			tpl.Spec.Volumes = append(tpl.Spec.Volumes, *volume)
+
+			// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
+			if isMITMEnabled(proxyConfig) {
+				applyMITMToSidecar(tpl.Spec.Containers)
+				applyMITMVolumes(&tpl.Spec.Volumes, profileName)
+				tpl.Spec.Containers = applyMITMToTargetContainers(tpl.Spec.Containers, target)
+			}
+			// Audit: add ALS socket hostPath volume + sidecar mount and
+			// Downward API Pod identity env vars. NetworkProxy violations always
+			// stream over gRPC ALS.
+			microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
+			applyAuditToSidecar(tpl.Spec.Containers, profileName, id, proxyUID, microVM)
+			applyAuditVolumes(&tpl.Spec.Volumes, microVM)
+		}
+	}
+
 	return nil
 }
 
