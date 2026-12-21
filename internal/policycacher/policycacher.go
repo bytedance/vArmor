@@ -149,10 +149,9 @@ func (c *PolicyCacher) updateVarmorClusterPolicy(oldObj, newObj interface{}) {
 
 func (c *PolicyCacher) deleteVarmorClusterPolicy(obj interface{}) {
 	logger := c.log.WithName("deleteVarmorClusterPolicy()")
-	vcp := obj.(*varmor.VarmorClusterPolicy)
-	key, err := cache.MetaNamespaceKeyFunc(vcp)
+	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
 	if err != nil {
-		logger.Error(err, "cache.MetaNamespaceKeyFunc()")
+		logger.Error(err, "cache.DeletionHandlingMetaNamespaceKeyFunc()")
 		return
 	}
 	c.mutex.Lock()
@@ -223,10 +222,9 @@ func (c *PolicyCacher) updateVarmorPolicy(oldObj, newObj interface{}) {
 
 func (c *PolicyCacher) deleteVarmorPolicy(obj interface{}) {
 	logger := c.log.WithName("deleteVarmorPolicy()")
-	vp := obj.(*varmor.VarmorPolicy)
-	key, err := cache.MetaNamespaceKeyFunc(vp)
+	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
 	if err != nil {
-		logger.Error(err, "cache.MetaNamespaceKeyFunc()")
+		logger.Error(err, "cache.DeletionHandlingMetaNamespaceKeyFunc()")
 		return
 	}
 	c.mutex.Lock()

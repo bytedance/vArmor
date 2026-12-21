@@ -131,10 +131,14 @@ func (c *PolicyController) addVarmorPolicy(obj interface{}) {
 func (c *PolicyController) deleteVarmorPolicy(obj interface{}) {
 	logger := c.log.WithName("DeleteFunc()")
 
-	vp := obj.(*varmor.VarmorPolicy)
+	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
+	if err != nil {
+		logger.Error(err, "cache.DeletionHandlingMetaNamespaceKeyFunc()")
+		return
+	}
 
 	logger.V(2).Info("enqueue VarmorPolicy")
-	c.enqueuePolicy(vp, logger)
+	c.queue.Add(key)
 }
 
 func (c *PolicyController) updateVarmorPolicy(oldObj, newObj interface{}) {
