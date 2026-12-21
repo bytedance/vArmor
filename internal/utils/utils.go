@@ -124,9 +124,12 @@ func HTTPPostAndGetResponseWithRetry(address string, path string, reqBody []byte
 			if err == nil {
 				if httpRsp.StatusCode == http.StatusOK {
 					rspBody, err := io.ReadAll(httpRsp.Body)
-					if err == nil {
+					if err == nil && len(rspBody) > 0 {
 						httpRsp.Body.Close()
 						return rspBody, nil
+					}
+					if err == nil {
+						err = fmt.Errorf("empty response body")
 					}
 					lastErr = err
 				} else {
