@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
@@ -37,6 +38,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
 )
 
 type patchTransport func(*http.Request) (*http.Response, error)
@@ -46,6 +48,16 @@ func (f patchTransport) RoundTrip(req *http.Request) (*http.Response, error) { r
 // Use an explicitly selected disposable API server with PodLevelResources.
 // The unstructured client represents a newer workload writer.
 func TestWorkloadPatch_APIServer(t *testing.T) {
+	oldGA := varmorconfig.AppArmorGA
+	oldImage, oldInit := proxyContainer.Image, proxyInitContainer.Image
+	t.Cleanup(func() {
+		varmorconfig.AppArmorGA = oldGA
+		proxyContainer.Image = oldImage
+		proxyInitContainer.Image = oldInit
+	})
+	varmorconfig.AppArmorGA = true
+	proxyContainer.Image = "proxy:test"
+	proxyInitContainer.Image = "proxy-init:test"
 	path := os.Getenv("VARMOR_TEST_KUBECONFIG")
 	require.NotEmpty(t, path, "set VARMOR_TEST_KUBECONFIG to a disposable cluster's kubeconfig")
 	cfg, err := clientcmd.BuildConfigFromFlags("", path)
@@ -125,6 +137,58 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				}
 			}
 			require.Equal(t, []int{409, 200, 200}, codes)
+
+			// Seed conflicting reserved items and a business sidecar. Check
+			// the persisted lists after both injection and cleanup.
+			_, err = api.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"template":{"spec":{
+              "containers":[{"name":"app","image":"demo:2","env":[{"name":"SSL_CERT_FILE","valueFrom":{"secretKeyRef":{"name":"custom","key":"cert"}}}],
+                "volumeMounts":[{"name":"business","mountPath":"/etc/varmor/ca-bundle","subPath":"old"}]},
+                {"name":"varmor-network-proxy","image":"old","command":["old"]},{"name":"logger","image":"demo:3"}],
+              "initContainers":[{"name":"setup","image":"demo:1"},{"name":"varmor-network-proxy-init","image":"old"}],
+              "volumes":[{"name":"business","emptyDir":{}},{"name":"varmor-network-proxy-config","emptyDir":{}}]
+            }}}}`), metav1.PatchOptions{})
+			require.NoError(t, err)
+			for _, profile := range []string{"test-profile", ""} {
+				var proxy *varmor.NetworkProxyConfig
+				if profile != "" {
+					proxy = &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"example.test"}}}
+				}
+				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "BPFSeccompNetworkProxy", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name, Containers: []string{"app"}}, proxy, profile, AuditPolicyIdentity{}, profile != "", logr.Discard())
+				obj, err = api.Get(ctx, name, metav1.GetOptions{})
+				require.NoError(t, err)
+				checkCPU(obj)
+				spec, _, err := unstructured.NestedMap(obj.Object, "spec", "template", "spec")
+				require.NoError(t, err)
+				var result corev1.PodSpec
+				require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(spec, &result))
+				require.GreaterOrEqual(t, len(result.Containers), 2)
+				app := result.Containers[0]
+				require.Equal(t, "logger", result.Containers[1].Name)
+				require.Equal(t, "setup", result.InitContainers[0].Name)
+				if profile != "" {
+					require.Len(t, result.Containers, 3)
+					require.Equal(t, proxyContainer.Image, result.Containers[2].Image)
+					require.Empty(t, result.Containers[2].Command)
+					require.Len(t, app.Env, 4)
+					require.Nil(t, app.Env[0].ValueFrom)
+					require.Equal(t, varmorconfig.MITMCABundlePath, app.Env[0].Value)
+					require.Empty(t, app.VolumeMounts[0].SubPath)
+					require.Equal(t, corev1.AppArmorProfileTypeUnconfined, app.SecurityContext.AppArmorProfile.Type)
+					require.NotNil(t, app.SecurityContext.SeccompProfile)
+				} else {
+					require.Len(t, result.Containers, 2)
+					require.Len(t, result.InitContainers, 1)
+					require.Len(t, result.Volumes, 1)
+					require.Equal(t, "business", result.Volumes[0].Name)
+					require.Empty(t, app.Env)
+					require.Empty(t, app.VolumeMounts)
+					if app.SecurityContext != nil {
+						require.Nil(t, app.SecurityContext.AppArmorProfile)
+						require.Nil(t, app.SecurityContext.SeccompProfile)
+					}
+				}
+			}
+			require.Equal(t, []int{409, 200, 200, 200, 200}, codes)
 		})
 	}
 }

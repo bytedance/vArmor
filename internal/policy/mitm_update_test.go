@@ -46,96 +46,14 @@ func Test_isMITMEnabled(t *testing.T) {
 	}
 }
 
-// ---- cleanupMITMVolumes tests ----
-
-func Test_cleanupMITMVolumes(t *testing.T) {
-	volumes := []coreV1.Volume{
-		{Name: "app-data"},
-		{Name: "varmor-network-proxy-config"},
-		{Name: "varmor-network-proxy-mitm-tls"},
-		{Name: "varmor-network-proxy-mitm-ca-bundle"},
-		{Name: "other-vol"},
-	}
-
-	cleanupMITMVolumes(&volumes)
-
-	assert.Equal(t, len(volumes), 3)
-	assert.Equal(t, volumes[0].Name, "app-data")
-	assert.Equal(t, volumes[1].Name, "varmor-network-proxy-config")
-	assert.Equal(t, volumes[2].Name, "other-vol")
-}
-
-func Test_cleanupMITMVolumes_NoMITMVolumes(t *testing.T) {
-	volumes := []coreV1.Volume{
-		{Name: "app-data"},
-		{Name: "varmor-network-proxy-config"},
-	}
-
-	cleanupMITMVolumes(&volumes)
-
-	assert.Equal(t, len(volumes), 2)
-}
-
-func Test_cleanupMITMVolumes_Empty(t *testing.T) {
-	volumes := []coreV1.Volume{}
-	cleanupMITMVolumes(&volumes)
-	assert.Equal(t, len(volumes), 0)
-}
-
-// ---- cleanupMITMFromSidecar tests ----
-
-func Test_cleanupMITMFromSidecar(t *testing.T) {
-	containers := []coreV1.Container{
-		{
-			Name: "app",
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "app-data"},
-			},
-		},
-		{
-			Name: proxyContainer.Name,
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-config"},
-				{Name: "varmor-network-proxy-mitm-tls"},
-			},
-		},
-	}
-
-	cleanupMITMFromSidecar(containers)
-
-	// Sidecar should only have config mount left
-	assert.Equal(t, len(containers[1].VolumeMounts), 1)
-	assert.Equal(t, containers[1].VolumeMounts[0].Name, "varmor-network-proxy-config")
-
-	// App container should be untouched
-	assert.Equal(t, len(containers[0].VolumeMounts), 1)
-}
-
-func Test_cleanupMITMFromSidecar_NoMITMMount(t *testing.T) {
-	containers := []coreV1.Container{
-		{
-			Name: proxyContainer.Name,
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-config"},
-			},
-		},
-	}
-
-	cleanupMITMFromSidecar(containers)
-	assert.Equal(t, len(containers[0].VolumeMounts), 1)
-}
-
-// ---- cleanupMITMFromTargetContainers tests ----
-
-func Test_cleanupMITMFromTargetContainers(t *testing.T) {
-	target := varmor.Target{Kind: "Deployment"}
+func TestCleanupMITMTarget(t *testing.T) {
 
 	containers := []coreV1.Container{
 		{
 			Name: "app",
 			VolumeMounts: []coreV1.VolumeMount{
 				{Name: "app-data"},
-				{Name: "varmor-network-proxy-mitm-ca-bundle"},
+				{Name: "varmor-network-proxy-mitm-ca-bundle", MountPath: varmorconfig.MITMCABundleMountDir},
 			},
 			Env: []coreV1.EnvVar{
 				{Name: "MY_VAR", Value: "hello"},
@@ -151,7 +69,7 @@ func Test_cleanupMITMFromTargetContainers(t *testing.T) {
 		},
 	}
 
-	cleanupMITMFromTargetContainers(containers, target)
+	cleanupMITMTarget(&containers[0])
 
 	// App container: MITM mount and env vars removed
 	assert.Equal(t, len(containers[0].VolumeMounts), 1)
@@ -163,45 +81,17 @@ func Test_cleanupMITMFromTargetContainers(t *testing.T) {
 	assert.Equal(t, len(containers[1].Env), 1)
 }
 
-func Test_cleanupMITMFromTargetContainers_SpecificTargets(t *testing.T) {
-	target := varmor.Target{
-		Kind:       "Deployment",
-		Containers: []string{"app1"},
+func TestCleanupMITMTarget_NoMatchingMount(t *testing.T) {
+	for _, mount := range []coreV1.VolumeMount{
+		{Name: "other", MountPath: varmorconfig.MITMCABundleMountDir},
+		{Name: proxyMITMCABundleVolume.Name, MountPath: "/different"},
+	} {
+		c := coreV1.Container{Name: "app", VolumeMounts: []coreV1.VolumeMount{mount}, Env: []coreV1.EnvVar{mitmCABundleEnvVars[0]}}
+		prior := c.DeepCopy()
+		cleanupMITMTarget(&c)
+		assert.DeepEqual(t, *prior, c)
 	}
-
-	containers := []coreV1.Container{
-		{
-			Name: "app1",
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-mitm-ca-bundle"},
-			},
-			Env: []coreV1.EnvVar{
-				{Name: "SSL_CERT_FILE", Value: varmorconfig.MITMCABundlePath},
-			},
-		},
-		{
-			Name: "app2", // not targeted
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-mitm-ca-bundle"},
-			},
-			Env: []coreV1.EnvVar{
-				{Name: "SSL_CERT_FILE", Value: varmorconfig.MITMCABundlePath},
-			},
-		},
-	}
-
-	cleanupMITMFromTargetContainers(containers, target)
-
-	// app1: cleaned
-	assert.Equal(t, len(containers[0].VolumeMounts), 0)
-	assert.Equal(t, len(containers[0].Env), 0)
-
-	// app2: not targeted, should be untouched
-	assert.Equal(t, len(containers[1].VolumeMounts), 1)
-	assert.Equal(t, len(containers[1].Env), 1)
 }
-
-// ---- applyMITMToSidecar tests ----
 
 func Test_applyMITMToSidecar(t *testing.T) {
 	containers := []coreV1.Container{
@@ -317,82 +207,26 @@ func Test_applyMITMToTargetContainers_SpecificContainers(t *testing.T) {
 	assert.Equal(t, len(result[1].Env), 0)
 }
 
-// ---- Round-trip cleanup + apply test ----
-
-func Test_MITM_RoundTrip_CleanupThenApply(t *testing.T) {
-	profileName := "varmor-testns-test"
-	target := varmor.Target{Kind: "Deployment"}
-
-	// Simulate a pod that already has MITM injected
-	volumes := []coreV1.Volume{
-		{Name: "app-data"},
-		{Name: "varmor-network-proxy-config"},
-		{Name: "varmor-network-proxy-mitm-tls", VolumeSource: coreV1.VolumeSource{
-			Secret: &coreV1.SecretVolumeSource{
-				SecretName: "old-profile",
-			},
-		}},
-		{Name: "varmor-network-proxy-mitm-ca-bundle", VolumeSource: coreV1.VolumeSource{
-			Secret: &coreV1.SecretVolumeSource{
-				SecretName: "old-profile",
-			},
-		}},
+func TestModifyPodTemplate_MITMRetarget(t *testing.T) {
+	tpl := &testDeployment().Spec.Template
+	tpl.Spec.Containers = append(tpl.Spec.Containers, coreV1.Container{Name: "other"})
+	tpl.Spec.Volumes = []coreV1.Volume{{Name: "data"}}
+	cfg := &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"example.test"}}}
+	for i, name := range []string{"app", "other"} {
+		target := varmor.Target{Containers: []string{name}}
+		err := modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, cfg, tpl, name, AuditPolicyIdentity{}, false)
+		assert.NilError(t, err)
+		assert.Equal(t, len(tpl.Spec.Containers), 3)
+		assert.Equal(t, len(tpl.Spec.Containers[i].Env), 4)
+		assert.Equal(t, len(tpl.Spec.Containers[1-i].Env), 0)
+		assert.Equal(t, len(tpl.Spec.Containers[1-i].VolumeMounts), 0)
+		assert.Equal(t, tpl.Spec.Volumes[0].Name, "data")
+		assert.Equal(t, tpl.Spec.Volumes[2].Secret.SecretName, name)
+		assert.Equal(t, tpl.Spec.Volumes[3].Secret.SecretName, name)
 	}
-
-	containers := []coreV1.Container{
-		{
-			Name: "app",
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "app-data"},
-				{Name: "varmor-network-proxy-mitm-ca-bundle"},
-			},
-			Env: []coreV1.EnvVar{
-				{Name: "MY_VAR", Value: "keep-me"},
-				{Name: "SSL_CERT_FILE", Value: "old-path"},
-				{Name: "REQUESTS_CA_BUNDLE", Value: "old-path"},
-				{Name: "NODE_EXTRA_CA_CERTS", Value: "old-path"},
-				{Name: "CURL_CA_BUNDLE", Value: "old-path"},
-			},
-		},
-		{
-			Name: proxyContainer.Name,
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-config"},
-				{Name: "varmor-network-proxy-mitm-tls"},
-			},
-		},
-	}
-
-	// Step 1: Cleanup
-	cleanupMITMVolumes(&volumes)
-	cleanupMITMFromSidecar(containers)
-	cleanupMITMFromTargetContainers(containers, target)
-
-	// Verify cleanup
-	assert.Equal(t, len(volumes), 2)                    // app-data + proxy-config
-	assert.Equal(t, len(containers[0].VolumeMounts), 1) // app-data only
-	assert.Equal(t, len(containers[0].Env), 1)          // MY_VAR only
-	assert.Equal(t, len(containers[1].VolumeMounts), 1) // proxy-config only
-
-	// Step 2: Re-apply with new profile
-	applyMITMToSidecar(containers)
-	applyMITMVolumes(&volumes, profileName)
-	containers = applyMITMToTargetContainers(containers, target)
-
-	// Verify apply
-	assert.Equal(t, len(volumes), 4) // app-data + proxy-config + 2 MITM
-	assert.Equal(t, volumes[2].Secret.SecretName, profileName)
-	assert.Equal(t, volumes[3].Secret.SecretName, profileName)
-
-	// Sidecar should have TLS mount
-	assert.Equal(t, len(containers[1].VolumeMounts), 2)
-	assert.Equal(t, containers[1].VolumeMounts[1].Name, "varmor-network-proxy-mitm-tls")
-
-	// App should have CA bundle mount + 4 env vars (plus original MY_VAR)
-	assert.Equal(t, len(containers[0].VolumeMounts), 2)
-	assert.Equal(t, containers[0].VolumeMounts[1].Name, "varmor-network-proxy-mitm-ca-bundle")
-	assert.Equal(t, len(containers[0].Env), 5) // MY_VAR + 4 TLS env
-	assert.Equal(t, containers[0].Env[0].Name, "MY_VAR")
-	assert.Equal(t, containers[0].Env[0].Value, "keep-me")
-	assert.Equal(t, containers[0].Env[1].Value, varmorconfig.MITMCABundlePath)
+	err := modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, varmor.Target{}, nil, tpl, "other", AuditPolicyIdentity{}, false)
+	assert.NilError(t, err)
+	assert.Equal(t, len(tpl.Spec.Volumes), 3)
+	assert.Equal(t, len(tpl.Spec.Containers[1].VolumeMounts), 0)
+	assert.Equal(t, len(tpl.Spec.Containers[1].Env), 0)
 }

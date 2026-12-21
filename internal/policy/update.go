@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -299,19 +300,6 @@ var auditSinkNodeNameEnvVar = coreV1.EnvVar{
 	},
 }
 
-// auditSinkEnvNames enumerates the sink-only env var names so cleanup can strip
-// them idempotently when the NetworkProxy enforcer is removed.
-var auditSinkEnvNames = map[string]bool{
-	"NODE_NAME":            true,
-	"PROFILE_NAME":         true,
-	"POLICY_KIND":          true,
-	"POLICY_NAME":          true,
-	"POLICY_NAMESPACE":     true,
-	"VARMOR_NAMESPACE":     true,
-	"VARMOR_ENVOY_UID":     true,
-	"AUDIT_EVENT_METADATA": true,
-}
-
 // auditSinkEnvVars builds the env vars consumed by the in-sidecar kata audit
 // sink. They are injected on every sidecar (runc and kata) so the custom Envoy
 // image stays runtime-agnostic; on runc the entrypoint's connect(2) self-check
@@ -340,46 +328,6 @@ func auditSinkEnvVars(profileName string, id AuditPolicyIdentity, proxyUID int64
 		envs = append(envs, coreV1.EnvVar{Name: "AUDIT_EVENT_METADATA", Value: md})
 	}
 	return envs
-}
-
-// cleanupAuditFromSidecar removes the ALS socket volumeMount, the Downward API
-// env vars, and all in-sidecar audit sink env vars from the Envoy sidecar if
-// present, keeping reconciliation idempotent when the NetworkProxy enforcer is
-// removed.
-func cleanupAuditFromSidecar(containers []coreV1.Container) {
-	for i := range containers {
-		if containers[i].Name != proxyContainer.Name {
-			continue
-		}
-		filteredMounts := containers[i].VolumeMounts[:0]
-		for _, vm := range containers[i].VolumeMounts {
-			if vm.Name != proxyAuditALSVolumeMount.Name {
-				filteredMounts = append(filteredMounts, vm)
-			}
-		}
-		containers[i].VolumeMounts = filteredMounts
-
-		auditEnvNames := map[string]bool{"POD_NAME": true, "POD_NAMESPACE": true, "POD_UID": true}
-		filteredEnv := containers[i].Env[:0]
-		for _, ev := range containers[i].Env {
-			if !auditEnvNames[ev.Name] && !auditSinkEnvNames[ev.Name] {
-				filteredEnv = append(filteredEnv, ev)
-			}
-		}
-		containers[i].Env = filteredEnv
-		break
-	}
-}
-
-// cleanupAuditVolumes removes the ALS socket hostPath volume from a PodSpec.
-func cleanupAuditVolumes(volumes *[]coreV1.Volume) {
-	filtered := (*volumes)[:0]
-	for _, v := range *volumes {
-		if v.Name != proxyAuditALSVolume.Name {
-			filtered = append(filtered, v)
-		}
-	}
-	*volumes = filtered
 }
 
 // applyAuditToSidecar appends the Downward API Pod identity env vars and the
@@ -433,75 +381,6 @@ func proxyResourceOverride(proxyConfig *varmor.NetworkProxyConfig) *varmor.Proxy
 	return proxyConfig.Resources
 }
 
-// cleanupMITMVolumes removes the two MITM-specific volumes from a PodSpec.
-// It is called during the cleanup phase of each modify*AnnotationsAndEnv
-// function to ensure idempotent reconciliation.
-func cleanupMITMVolumes(volumes *[]coreV1.Volume) {
-	mitmVolumeNames := map[string]bool{
-		proxyMITMTLSVolume.Name:      true,
-		proxyMITMCABundleVolume.Name: true,
-	}
-	filtered := (*volumes)[:0]
-	for _, v := range *volumes {
-		if !mitmVolumeNames[v.Name] {
-			filtered = append(filtered, v)
-		}
-	}
-	*volumes = filtered
-}
-
-// cleanupMITMFromSidecar removes the MITM TLS volumeMount from the Envoy
-// sidecar container if present.
-func cleanupMITMFromSidecar(containers []coreV1.Container) {
-	for i := range containers {
-		if containers[i].Name != proxyContainer.Name {
-			continue
-		}
-		filtered := containers[i].VolumeMounts[:0]
-		for _, vm := range containers[i].VolumeMounts {
-			if vm.Name != proxyMITMTLSVolumeMount.Name {
-				filtered = append(filtered, vm)
-			}
-		}
-		containers[i].VolumeMounts = filtered
-		break
-	}
-}
-
-// cleanupMITMFromTargetContainers removes the MITM CA bundle volumeMount and
-// the four TLS env vars from each target container. Non-target containers
-// (determined by target.Containers) are left untouched.
-func cleanupMITMFromTargetContainers(containers []coreV1.Container, target varmor.Target) {
-	for i := range containers {
-		if containers[i].Name == proxyContainer.Name || containers[i].Name == proxyInitContainer.Name {
-			continue
-		}
-		if len(target.Containers) != 0 && !varmorutils.InStringArray(containers[i].Name, target.Containers) {
-			continue
-		}
-		// Remove MITM volumeMount
-		filtered := containers[i].VolumeMounts[:0]
-		for _, vm := range containers[i].VolumeMounts {
-			if vm.Name != proxyMITMCABundleVolumeMount.Name {
-				filtered = append(filtered, vm)
-			}
-		}
-		containers[i].VolumeMounts = filtered
-		// Remove MITM env vars
-		mitmEnvNames := map[string]bool{
-			"SSL_CERT_FILE": true, "REQUESTS_CA_BUNDLE": true,
-			"NODE_EXTRA_CA_CERTS": true, "CURL_CA_BUNDLE": true,
-		}
-		filteredEnv := containers[i].Env[:0]
-		for _, ev := range containers[i].Env {
-			if !mitmEnvNames[ev.Name] {
-				filteredEnv = append(filteredEnv, ev)
-			}
-		}
-		containers[i].Env = filteredEnv
-	}
-}
-
 // applyMITMToSidecar appends the MITM TLS volumeMount to the Envoy sidecar
 // container.
 func applyMITMToSidecar(containers []coreV1.Container) {
@@ -535,8 +414,22 @@ func applyMITMToTargetContainers(containers []coreV1.Container, target varmor.Ta
 		if len(target.Containers) != 0 && !varmorutils.InStringArray(containers[i].Name, target.Containers) {
 			continue
 		}
-		containers[i].VolumeMounts = append(containers[i].VolumeMounts, proxyMITMCABundleVolumeMount)
-		containers[i].Env = append(containers[i].Env, mitmCABundleEnvVars...)
+		c := &containers[i]
+		// Keep variable order: later entries can reference earlier ones.
+		j := slices.IndexFunc(c.VolumeMounts, func(m coreV1.VolumeMount) bool { return m.MountPath == proxyMITMCABundleVolumeMount.MountPath })
+		if j < 0 {
+			c.VolumeMounts = append(c.VolumeMounts, proxyMITMCABundleVolumeMount)
+		} else {
+			c.VolumeMounts[j] = proxyMITMCABundleVolumeMount
+		}
+		for _, want := range mitmCABundleEnvVars {
+			j := slices.IndexFunc(c.Env, func(v coreV1.EnvVar) bool { return v.Name == want.Name })
+			if j < 0 {
+				c.Env = append(c.Env, want)
+			} else {
+				c.Env[j] = want
+			}
+		}
 	}
 	return containers
 }
@@ -639,40 +532,13 @@ func modifyPodTemplate(
 
 	e := varmortypes.GetEnforcerType(enforcer)
 
-	// Clean up first
+	injectProxy := profileName != "" && e&varmortypes.NetworkProxy != 0 && tpl.Annotations[proxyAnnotation] != "unconfined" && NetworkProxyTargetPresent(tpl.Spec.Containers, target.Containers)
+	microVM := injectProxy && varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
+	if err := prepareProxy(tpl, target, injectProxy, injectProxy && isMITMEnabled(proxyConfig), microVM); err != nil {
+		return err
+	}
+
 	for key, value := range tpl.Annotations {
-		// NetworkProxy
-		if key == "pod.networkproxy.security.beta.varmor.org" && value != "unconfined" {
-			delete(tpl.Annotations, key)
-			// Clean up the proxy init container
-			for index, container := range tpl.Spec.InitContainers {
-				if container.Name == proxyInitContainer.Name {
-					tpl.Spec.InitContainers = append(tpl.Spec.InitContainers[:index], tpl.Spec.InitContainers[index+1:]...)
-					break
-				}
-			}
-			// Clean up the proxy container
-			for index, container := range tpl.Spec.Containers {
-				if container.Name == proxyContainer.Name {
-					tpl.Spec.Containers = append(tpl.Spec.Containers[:index], tpl.Spec.Containers[index+1:]...)
-					break
-				}
-			}
-			// Clean up the proxy volume
-			for index, volume := range tpl.Spec.Volumes {
-				if volume.Name == proxyVolume.Name {
-					tpl.Spec.Volumes = append(tpl.Spec.Volumes[:index], tpl.Spec.Volumes[index+1:]...)
-					break
-				}
-			}
-			// Clean up MITM volumes, sidecar mount, and target container mounts/env
-			cleanupMITMVolumes(&tpl.Spec.Volumes)
-			cleanupMITMFromSidecar(tpl.Spec.Containers)
-			cleanupMITMFromTargetContainers(tpl.Spec.Containers, target)
-			// Clean up audit ALS volume, sidecar mount and Downward API env (idempotent)
-			cleanupAuditVolumes(&tpl.Spec.Volumes)
-			cleanupAuditFromSidecar(tpl.Spec.Containers)
-		}
 		// BPF
 		if strings.HasPrefix(key, "container.bpf.security.beta.varmor.org/") && value != "unconfined" {
 			delete(tpl.Annotations, key)
@@ -804,60 +670,56 @@ func modifyPodTemplate(
 		}
 	}
 
-	// NetworkProxy
-	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(tpl.Spec.Containers, target.Containers) {
-		if value, ok := tpl.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
-			proxyUID := varmorconfig.DefaultProxyUID
-			proxyPort := varmorconfig.DefaultProxyPort
-			proxyAdminPort := varmorconfig.DefaultProxyAdminPort
+	if injectProxy {
+		proxyUID := varmorconfig.DefaultProxyUID
+		proxyPort := varmorconfig.DefaultProxyPort
+		proxyAdminPort := varmorconfig.DefaultProxyAdminPort
 
-			if proxyConfig != nil {
-				if proxyConfig.ProxyUID != nil {
-					proxyUID = *proxyConfig.ProxyUID
-				}
-				if proxyConfig.ProxyPort != nil {
-					proxyPort = *proxyConfig.ProxyPort
-				}
-				if proxyConfig.ProxyAdminPort != nil {
-					proxyAdminPort = *proxyConfig.ProxyAdminPort
-				}
+		if proxyConfig != nil {
+			if proxyConfig.ProxyUID != nil {
+				proxyUID = *proxyConfig.ProxyUID
 			}
-
-			tpl.Annotations["pod.networkproxy.security.beta.varmor.org"] = fmt.Sprintf("localhost/%s", profileName)
-			// Add a init container
-			script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
-			initContainer := proxyInitContainer.DeepCopy()
-			initContainer.Command = []string{"sh", "-c", script}
-			tpl.Spec.InitContainers = append(tpl.Spec.InitContainers, *initContainer)
-			// Add a proxy sidecar container
-			// Option B (kata): the sidecar always starts as root so the custom
-			// Envoy image entrypoint can run its runtime self-check and, on kata,
-			// bind the in-sidecar audit sink before dropping to the Envoy uid
-			// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
-			// harmless: the entrypoint drops to proxyUID immediately.
-			sidecar := proxyContainer.DeepCopy()
-			sidecar.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
-			sidecar.Resources = ResolveProxyResources(
-				proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
-			tpl.Spec.Containers = append(tpl.Spec.Containers, *sidecar)
-			// Add a volume
-			volume := proxyVolume.DeepCopy()
-			volume.Secret.SecretName = profileName
-			tpl.Spec.Volumes = append(tpl.Spec.Volumes, *volume)
-
-			// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
-			if isMITMEnabled(proxyConfig) {
-				applyMITMToSidecar(tpl.Spec.Containers)
-				applyMITMVolumes(&tpl.Spec.Volumes, profileName)
-				tpl.Spec.Containers = applyMITMToTargetContainers(tpl.Spec.Containers, target)
+			if proxyConfig.ProxyPort != nil {
+				proxyPort = *proxyConfig.ProxyPort
 			}
-			// Audit: add ALS socket hostPath volume + sidecar mount and
-			// Downward API Pod identity env vars. NetworkProxy violations always
-			// stream over gRPC ALS.
-			microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
-			applyAuditToSidecar(tpl.Spec.Containers, profileName, id, proxyUID, microVM)
-			applyAuditVolumes(&tpl.Spec.Volumes, microVM)
+			if proxyConfig.ProxyAdminPort != nil {
+				proxyAdminPort = *proxyConfig.ProxyAdminPort
+			}
 		}
+
+		tpl.Annotations[proxyAnnotation] = fmt.Sprintf("localhost/%s", profileName)
+		// Add an init container
+		script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
+		initContainer := proxyInitContainer.DeepCopy()
+		initContainer.Command = []string{"sh", "-c", script}
+		tpl.Spec.InitContainers = append(tpl.Spec.InitContainers, *initContainer)
+		// Add a proxy sidecar container
+		// Option B (kata): the sidecar always starts as root so the custom
+		// Envoy image entrypoint can run its runtime self-check and, on kata,
+		// bind the in-sidecar audit sink before dropping to the Envoy uid
+		// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
+		// harmless: the entrypoint drops to proxyUID immediately.
+		sidecar := proxyContainer.DeepCopy()
+		sidecar.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
+		sidecar.Resources = ResolveProxyResources(
+			proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
+		tpl.Spec.Containers = append(tpl.Spec.Containers, *sidecar)
+		// Add a volume
+		volume := proxyVolume.DeepCopy()
+		volume.Secret.SecretName = profileName
+		tpl.Spec.Volumes = append(tpl.Spec.Volumes, *volume)
+
+		// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
+		if isMITMEnabled(proxyConfig) {
+			applyMITMToSidecar(tpl.Spec.Containers)
+			applyMITMVolumes(&tpl.Spec.Volumes, profileName)
+			tpl.Spec.Containers = applyMITMToTargetContainers(tpl.Spec.Containers, target)
+		}
+		// Audit: add ALS socket hostPath volume + sidecar mount and
+		// Downward API Pod identity env vars. NetworkProxy violations always
+		// stream over gRPC ALS.
+		applyAuditToSidecar(tpl.Spec.Containers, profileName, id, proxyUID, microVM)
+		applyAuditVolumes(&tpl.Spec.Volumes, microVM)
 	}
 
 	return nil

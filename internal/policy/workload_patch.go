@@ -74,6 +74,10 @@ func workloadPatch(before *corev1.PodTemplateSpec, version string, mutate templa
 	if err != nil {
 		return nil, fmt.Errorf("diff pod template: %w", err)
 	}
+	delta, err = replaceProxyItems(delta, before, after)
+	if err != nil {
+		return nil, fmt.Errorf("replace proxy items: %w", err)
+	}
 	return json.Marshal(map[string]any{
 		"metadata": map[string]string{"resourceVersion": version},
 		"spec":     map[string]json.RawMessage{"template": delta},

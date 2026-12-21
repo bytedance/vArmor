@@ -20,6 +20,7 @@ import (
 	"gotest.tools/assert"
 	coreV1 "k8s.io/api/core/v1"
 
+	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
 )
 
@@ -163,97 +164,24 @@ func Test_applyAuditVolumes_MicroVM(t *testing.T) {
 	assert.Equal(t, volumes[0].Name, "existing-vol")
 }
 
-// ---- cleanupAuditFromSidecar tests ----
-
-func Test_cleanupAuditFromSidecar(t *testing.T) {
-	containers := []coreV1.Container{
-		{Name: "app"},
-		{
-			Name: proxyContainer.Name,
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-config"},
-				{Name: varmorconfig.AuditNetworkProxyVolumeName},
-			},
-			Env: []coreV1.EnvVar{
-				{Name: "SOME_ENV", Value: "keep"},
-				{Name: "POD_NAME"},
-				{Name: "POD_NAMESPACE"},
-				{Name: "POD_UID"},
-				{Name: "VARMOR_NAMESPACE", Value: "varmor"},
-			},
-		},
+// Cleanup removes the entire proxy. Identically named environment variables
+// in application containers must survive, including repeated cleanup.
+func TestModifyPodTemplate_AuditRoundTrip(t *testing.T) {
+	tpl := &testDeployment().Spec.Template
+	tpl.Spec.Containers[0].Env = []coreV1.EnvVar{{Name: "POD_NAME", Value: "business"}}
+	tpl.Spec.Volumes = []coreV1.Volume{{Name: "data"}}
+	prior := tpl.Spec.DeepCopy()
+	for _, profile := range []string{"profile", "", ""} {
+		err := modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, varmor.Target{}, nil, tpl, profile, AuditPolicyIdentity{}, false)
+		assert.NilError(t, err)
+		if profile != "" {
+			assert.Equal(t, len(tpl.Spec.Containers), 2)
+			assert.Equal(t, len(tpl.Spec.Volumes), 3)
+			assert.Equal(t, tpl.Spec.Volumes[2].Name, varmorconfig.AuditNetworkProxyVolumeName)
+		} else {
+			assert.DeepEqual(t, tpl.Spec.Containers, prior.Containers)
+			assert.DeepEqual(t, tpl.Spec.Volumes, prior.Volumes)
+			assert.Equal(t, len(tpl.Spec.InitContainers), 0)
+		}
 	}
-
-	cleanupAuditFromSidecar(containers)
-
-	// Only the config mount survives.
-	assert.Equal(t, len(containers[1].VolumeMounts), 1)
-	assert.Equal(t, containers[1].VolumeMounts[0].Name, "varmor-network-proxy-config")
-
-	// Only the non-audit env survives.
-	assert.Equal(t, len(containers[1].Env), 1)
-	assert.Equal(t, containers[1].Env[0].Name, "SOME_ENV")
-}
-
-func Test_cleanupAuditFromSidecar_Idempotent(t *testing.T) {
-	containers := []coreV1.Container{
-		{
-			Name: proxyContainer.Name,
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-config"},
-			},
-		},
-	}
-
-	// Cleaning a sidecar without audit objects must be a no-op.
-	cleanupAuditFromSidecar(containers)
-	assert.Equal(t, len(containers[0].VolumeMounts), 1)
-	assert.Equal(t, len(containers[0].Env), 0)
-}
-
-// ---- cleanupAuditVolumes tests ----
-
-func Test_cleanupAuditVolumes(t *testing.T) {
-	volumes := []coreV1.Volume{
-		{Name: "app-data"},
-		{Name: "varmor-network-proxy-config"},
-		{Name: varmorconfig.AuditNetworkProxyVolumeName},
-		{Name: "other-vol"},
-	}
-
-	cleanupAuditVolumes(&volumes)
-
-	assert.Equal(t, len(volumes), 3)
-	for _, v := range volumes {
-		assert.Assert(t, v.Name != varmorconfig.AuditNetworkProxyVolumeName)
-	}
-}
-
-// ---- apply then cleanup round-trip ----
-
-func Test_applyThenCleanupAudit_RoundTrip(t *testing.T) {
-	containers := []coreV1.Container{
-		{
-			Name: proxyContainer.Name,
-			VolumeMounts: []coreV1.VolumeMount{
-				{Name: "varmor-network-proxy-config"},
-			},
-		},
-	}
-	volumes := []coreV1.Volume{
-		{Name: "varmor-network-proxy-config"},
-	}
-
-	applyAuditToSidecar(containers, "varmor-testns-test", AuditPolicyIdentity{
-		Kind: "VarmorPolicy", Name: "test", Namespace: "testns",
-	}, varmorconfig.DefaultProxyUID, false)
-	applyAuditVolumes(&volumes, false)
-	cleanupAuditFromSidecar(containers)
-	cleanupAuditVolumes(&volumes)
-
-	// Back to the pre-audit shape.
-	assert.Equal(t, len(containers[0].VolumeMounts), 1)
-	assert.Equal(t, len(containers[0].Env), 0)
-	assert.Equal(t, len(volumes), 1)
-	assert.Equal(t, volumes[0].Name, "varmor-network-proxy-config")
 }
