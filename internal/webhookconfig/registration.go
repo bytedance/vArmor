@@ -59,6 +59,7 @@ type Register struct {
 	stopCh               <-chan struct{}
 	createDefaultWebhook chan string
 	registry             *workload.Registry
+	adapterConfig        map[string]workload.WorkloadAdapterConfig
 	log                  logr.Logger
 }
 
@@ -78,6 +79,7 @@ func NewRegister(
 	inContainer bool,
 	stopCh <-chan struct{},
 	workloadRegistry *workload.Registry,
+	adapterConfig map[string]workload.WorkloadAdapterConfig,
 	log logr.Logger) *Register {
 
 	register := &Register{
@@ -97,6 +99,7 @@ func NewRegister(
 		vwcListerSynced:      vwcInformer.Informer().HasSynced,
 		stopCh:               stopCh,
 		registry:             workloadRegistry,
+		adapterConfig:        adapterConfig,
 		log:                  log.WithName("Register"),
 	}
 
@@ -105,6 +108,12 @@ func NewRegister(
 
 // Register clean up the old webhooks and re-creates admission webhooks configs on cluster
 func (wrc *Register) Register() error {
+	// Validate locally-checkable config before removing the current MWC;
+	// see validateAdapterConfig for the API-server-side CEL residual.
+	if err := wrc.validateAdapterConfig(); err != nil {
+		return err
+	}
+
 	wrc.removeWebhookConfigurations()
 
 	certProps, err := varmortls.GetTLSCertProps(wrc.clientConfig)
@@ -171,36 +180,83 @@ func (wrc *Register) createResourceMutatingWebhookConfiguration(caData []byte) e
 	return nil
 }
 
+// builtinWebhookSpec is one native-kind entry; separate entries let each
+// WorkloadAdapterConfig key apply independently.
+type builtinWebhookSpec struct {
+	// configKey is the --workloadAdapterConfig map key (lower-cased Kind).
+	configKey  string
+	name       string
+	rule       admissionregistrationapi.Rule
+	operations []admissionregistrationapi.OperationType
+}
+
+// builtinWebhookSpecs returns the four native entries in stable order. The
+// Pod entry keeps its historical name; the three apps kinds use the same
+// mutate-<resource>.<group>.varmor.org naming as custom adapters.
+func builtinWebhookSpecs() []builtinWebhookSpec {
+	createUpdate := []admissionregistrationapi.OperationType{
+		admissionregistrationapi.Create, admissionregistrationapi.Update,
+	}
+	createOnly := []admissionregistrationapi.OperationType{admissionregistrationapi.Create}
+	return []builtinWebhookSpec{
+		{
+			configKey:  "deployment",
+			name:       config.MutatingDeploymentWebhookName,
+			rule:       appsResourceWebhookRule("deployments"),
+			operations: createUpdate,
+		},
+		{
+			configKey:  "statefulset",
+			name:       config.MutatingStatefulSetWebhookName,
+			rule:       appsResourceWebhookRule("statefulsets"),
+			operations: createUpdate,
+		},
+		{
+			configKey:  "daemonset",
+			name:       config.MutatingDaemonSetWebhookName,
+			rule:       appsResourceWebhookRule("daemonsets"),
+			operations: createUpdate,
+		},
+		{
+			configKey:  "pod",
+			name:       config.MutatingPodWebhookName,
+			rule:       podResourceWebhookRule(),
+			operations: createOnly,
+		},
+	}
+}
+
 func (wrc *Register) generateMutatingWebhookConfig(
 	name string,
 	clientConfig admissionregistrationapi.WebhookClientConfig,
 	reinvocationPolicy admissionregistrationapi.ReinvocationPolicyType) *admissionregistrationapi.MutatingWebhookConfiguration {
 
+	custom := wrc.customAdapterWebhooks(clientConfig, reinvocationPolicy)
+	specs := builtinWebhookSpecs()
+	webhooks := make([]admissionregistrationapi.MutatingWebhook, 0, len(specs)+len(custom))
+	for _, spec := range specs {
+		override := wrc.adapterConfig[spec.configKey]
+		if override.Enabled != nil && !*override.Enabled {
+			// Disabled: omit this entry from the rebuilt MWC.
+			continue
+		}
+		settings := builtInAdmissionSettings(wrc.timeoutSeconds).withOverride(override)
+		webhooks = append(webhooks, generateMutatingWebhook(
+			spec.name,
+			clientConfig,
+			spec.operations,
+			spec.rule,
+			settings,
+			reinvocationPolicy,
+		))
+	}
+	webhooks = append(webhooks, custom...)
+
 	return &admissionregistrationapi.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name,
 		},
-		Webhooks: append(
-			[]admissionregistrationapi.MutatingWebhook{
-				generateMutatingWebhook(
-					config.MutatingWorkloadWebhookName,
-					clientConfig,
-					[]admissionregistrationapi.OperationType{admissionregistrationapi.Create, admissionregistrationapi.Update},
-					workloadResourceWebhookRule(),
-					wrc.timeoutSeconds,
-					reinvocationPolicy,
-				),
-				generateMutatingWebhook(
-					config.MutatingPodWebhookName,
-					clientConfig,
-					[]admissionregistrationapi.OperationType{admissionregistrationapi.Create},
-					podResourceWebhookRule(),
-					wrc.timeoutSeconds,
-					reinvocationPolicy,
-				),
-			},
-			wrc.customAdapterWebhooks(clientConfig, reinvocationPolicy)...,
-		),
+		Webhooks: webhooks,
 	}
 }
 
@@ -209,15 +265,16 @@ func generateMutatingWebhook(
 	clientConfig admissionregistrationapi.WebhookClientConfig,
 	operationTypes []admissionregistrationapi.OperationType,
 	rule admissionregistrationapi.Rule,
-	timeoutSeconds int32,
+	settings admissionSettings,
 	reinvocationPolicy admissionregistrationapi.ReinvocationPolicyType,
 ) admissionregistrationapi.MutatingWebhook {
 
-	failurePolicy := admissionregistrationapi.Ignore
 	selector := metav1.LabelSelector{
 		MatchLabels: config.WebhookSelectorLabel,
 	}
 	sideEffect := admissionregistrationapi.SideEffectClassNoneOnDryRun
+	failurePolicy := settings.failurePolicy
+	timeoutSeconds := settings.timeoutSeconds
 
 	return admissionregistrationapi.MutatingWebhook{
 		Name:         name,
@@ -234,12 +291,13 @@ func generateMutatingWebhook(
 		TimeoutSeconds:          &timeoutSeconds,
 		AdmissionReviewVersions: []string{"v1"},
 		ReinvocationPolicy:      &reinvocationPolicy,
+		MatchConditions:         settings.matchConditions,
 	}
 }
 
-func workloadResourceWebhookRule() admissionregistrationapi.Rule {
+func appsResourceWebhookRule(resource string) admissionregistrationapi.Rule {
 	return admissionregistrationapi.Rule{
-		Resources:   []string{"daemonsets", "deployments", "statefulsets"},
+		Resources:   []string{resource},
 		APIGroups:   []string{"apps"},
 		APIVersions: []string{"v1"},
 	}

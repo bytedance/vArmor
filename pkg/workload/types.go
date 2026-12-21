@@ -128,3 +128,23 @@ type WebhookOptions struct {
 	// Operations are the admission operations this webhook applies to.
 	Operations []admissionregistrationv1.OperationType
 }
+
+// WorkloadAdapterConfig is one --workloadAdapterConfig map entry, keyed by a
+// lower-cased built-in kind or a custom adapter Name(). Nil scalars inherit
+// defaults; a non-nil value replaces (an explicit empty MatchConditions clears
+// the inherited ones). Enabled defaults to true; false omits the entry at
+// registration only.
+type WorkloadAdapterConfig struct {
+	// Enabled toggles registration of this adapter's webhook entry.
+	Enabled *bool `yaml:"enabled,omitempty"`
+
+	// FailurePolicy overrides the admission failure policy.
+	FailurePolicy *admissionregistrationv1.FailurePolicyType `yaml:"failurePolicy,omitempty"`
+
+	// TimeoutSeconds overrides the webhook timeout in seconds (1..30).
+	TimeoutSeconds *int32 `yaml:"timeoutSeconds,omitempty"`
+
+	// MatchConditions replaces the webhook's CEL match conditions. These are
+	// honored by the API server only from Kubernetes 1.30 onwards.
+	MatchConditions []admissionregistrationv1.MatchCondition `yaml:"matchConditions,omitempty"`
+}
