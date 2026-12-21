@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -102,6 +103,15 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				require.Equal(t, pullSecrets, refs)
 			}
 			checkBusinessFields(obj)
+			// The controller lists with resourceVersion=0. Wait for each fixture
+			// write to reach that cache so only the deliberate races yield 409.
+			waitForCache := func(version string) {
+				t.Helper()
+				require.Eventually(t, func() bool {
+					list, err := api.List(ctx, metav1.ListOptions{ResourceVersion: "0"})
+					return err == nil && len(list.Items) == 1 && list.Items[0].GetResourceVersion() == version
+				}, 5*time.Second, 10*time.Millisecond)
+			}
 			// Race the first PATCH with a business image update. Observe a real
 			// conflict rather than simulating resourceVersion checks in a fake client.
 			var codes []int
@@ -140,6 +150,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			controller, err := kubernetes.NewForConfig(controllerConfig)
 			require.NoError(t, err)
 			for _, profile := range []string{"test-profile", "test-profile", "", ""} {
+				waitForCache(obj.GetResourceVersion())
 				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
@@ -159,7 +170,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 
 			// Seed conflicting reserved items and a business sidecar. Check
 			// the persisted lists after both injection and cleanup.
-			_, err = api.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"template":{
+			obj, err = api.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"template":{
               "metadata":{"annotations":{"container.apparmor.security.beta.kubernetes.io/app":"runtime/default"}},
               "spec":{"containers":[{"name":"app","image":"demo:2","env":[{"name":"SSL_CERT_FILE","valueFrom":{"secretKeyRef":{"name":"custom","key":"cert"}}}],
                 "volumeMounts":[{"name":"business","mountPath":"/etc/varmor/ca-bundle","subPath":"old"}]},
@@ -169,11 +180,15 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
             }}}}`), metav1.PatchOptions{})
 			require.NoError(t, err)
 			for _, profile := range []string{"test-profile", ""} {
+				// Simulate removing BPF from the policy before deletion.
+				enforcer := "SeccompNetworkProxy"
 				var proxy *varmor.NetworkProxyConfig
 				if profile != "" {
+					enforcer = "BPFSeccompNetworkProxy"
 					proxy = &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"example.test"}}}
 				}
-				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "BPFSeccompNetworkProxy", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name, Containers: []string{"app"}}, proxy, profile, AuditPolicyIdentity{}, profile != "", logr.Discard())
+				waitForCache(obj.GetResourceVersion())
+				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, enforcer, varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name, Containers: []string{"app"}}, proxy, profile, AuditPolicyIdentity{}, profile != "", logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
 				checkBusinessFields(obj)
@@ -199,6 +214,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 					require.Equal(t, corev1.AppArmorProfileTypeUnconfined, app.SecurityContext.AppArmorProfile.Type)
 					require.NotNil(t, app.SecurityContext.SeccompProfile)
 				} else {
+					require.NotContains(t, annotations, exclusivePrefix+"app")
 					require.Len(t, result.Containers, 2)
 					require.Len(t, result.InitContainers, 1)
 					require.Len(t, result.Volumes, 1)
@@ -216,6 +232,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			// An identically named replacement must never receive the retry.
 			oldUID := obj.GetUID()
 			replaceOnPatch = true
+			waitForCache(obj.GetResourceVersion())
 			updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, "test-profile", AuditPolicyIdentity{}, false, logr.Discard())
 			obj, err = api.Get(ctx, name, metav1.GetOptions{})
 			require.NoError(t, err)

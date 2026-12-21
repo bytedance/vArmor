@@ -31,7 +31,7 @@ func TestModifyPodTemplate_BPFExclusive(t *testing.T) {
 	prev := varmorconfig.AppArmorGA
 	t.Cleanup(func() { varmorconfig.AppArmorGA = prev })
 	for _, ga := range []bool{true, false} {
-		for _, tc := range []string{"absent", "override", "unconfined", "changed", "disabled", "opt-out"} {
+		for _, tc := range []string{"absent", "override", "unconfined", "changed", "disabled", "opt-out", "removed"} {
 			t.Run(fmt.Sprintf("ga=%t/%s", ga, tc), func(t *testing.T) {
 				varmorconfig.AppArmorGA = ga
 				tpl := &testDeployment().Spec.Template
@@ -58,8 +58,9 @@ func TestModifyPodTemplate_BPFExclusive(t *testing.T) {
 						}
 					}
 				}
+				enforcer := "BPFSeccomp"
 				mutate := func(profile string, exclusive bool) error {
-					return modifyPodTemplate("BPFSeccomp", varmor.EnhanceProtectMode, varmor.Target{Containers: []string{"app"}}, nil, tpl, profile, AuditPolicyIdentity{}, exclusive)
+					return modifyPodTemplate(enforcer, varmor.EnhanceProtectMode, varmor.Target{Containers: []string{"app"}}, nil, tpl, profile, AuditPolicyIdentity{}, exclusive)
 				}
 				for pass := 0; pass < 2; pass++ {
 					require.NoError(t, mutate("profile", tc != "disabled"))
@@ -74,7 +75,7 @@ func TestModifyPodTemplate_BPFExclusive(t *testing.T) {
 					} else {
 						require.Equal(t, "unconfined", tpl.Annotations[ann])
 					}
-					require.Equal(t, tc == "absent" || tc == "override" || tc == "changed", tpl.Annotations[marker] != "")
+					require.Equal(t, tc == "absent" || tc == "override" || tc == "changed" || tc == "removed", tpl.Annotations[marker] != "")
 				}
 				if tc == "changed" {
 					if ga {
@@ -82,6 +83,10 @@ func TestModifyPodTemplate_BPFExclusive(t *testing.T) {
 					} else {
 						tpl.Annotations[ann] = "runtime/default"
 					}
+				}
+				if tc == "removed" {
+					// Policy updates can drop BPF without rewriting the workload.
+					enforcer = "Seccomp"
 				}
 				require.NoError(t, mutate("", false))
 				require.NotContains(t, tpl.Annotations, marker)

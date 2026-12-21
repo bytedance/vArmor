@@ -590,9 +590,8 @@ func modifyPodTemplate(
 		}
 	}
 
-	if e&varmortypes.BPF != 0 {
-		cleanupBPFExclusive(tpl)
-	}
+	// The policy may have dropped BPF since the override was written.
+	cleanupBPFExclusive(tpl)
 	restoreAnnotations := preserveNilAnnotations(tpl)
 	defer restoreAnnotations()
 
