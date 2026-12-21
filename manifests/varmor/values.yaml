@@ -231,6 +231,21 @@ manager:
 
   args: []
 
+  # Per-entry webhook overrides keyed by built-in kind (deployment,
+  # statefulset, daemonset, pod) or custom adapter Name. Fields: enabled,
+  # failurePolicy (Ignore|Fail), timeoutSeconds (1-30), matchConditions
+  # (Kubernetes >= 1.30). Rendered as one --workloadAdapterConfig JSON flag;
+  # an empty map keeps all defaults.
+  # Example:
+  # workloadAdapterConfig:
+  #   example-adapter:
+  #     failurePolicy: Fail
+  #     timeoutSeconds: 10
+  #     matchConditions:
+  #       - name: only-target-namespace
+  #         expression: "request.namespace == 'target-ns'"
+  workloadAdapterConfig: {}
+
   bpfLsmEnforcer:
     args:
     - --enableBpfEnforcer
