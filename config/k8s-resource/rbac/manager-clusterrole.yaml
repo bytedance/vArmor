@@ -95,6 +95,7 @@ rules:
   verbs:
   - get
   - list
+  - patch
   - update
 - apiGroups:
   - crd.varmor.org
