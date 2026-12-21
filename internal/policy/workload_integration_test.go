@@ -75,11 +75,14 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: strings.ToLower(kind) + "s"}
 			api := dyn.Resource(gvr).Namespace(ns.Name)
 			name := strings.ToLower(kind)
+			// An empty reference is accepted by the API but has no SMP merge key.
+			pullSecrets := []any{map[string]any{}, map[string]any{"name": "registry"}}
 			spec := map[string]any{
 				"selector": map[string]any{"matchLabels": map[string]any{"app": name}},
 				"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": name}},
 					"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "demo:1"}},
-						"resources": map[string]any{"limits": map[string]any{"cpu": "2"}}}},
+						"imagePullSecrets": pullSecrets,
+						"resources":        map[string]any{"limits": map[string]any{"cpu": "2"}}}},
 			}
 			if kind == "StatefulSet" {
 				spec["serviceName"] = name
@@ -89,13 +92,16 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			}}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, api.Delete(ctx, name, metav1.DeleteOptions{})) })
-			checkCPU := func(obj *unstructured.Unstructured) {
+			checkBusinessFields := func(obj *unstructured.Unstructured) {
 				cpu, found, err := unstructured.NestedString(obj.Object, "spec", "template", "spec", "resources", "limits", "cpu")
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Equal(t, "2", cpu)
+				refs, _, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "imagePullSecrets")
+				require.NoError(t, err)
+				require.Equal(t, pullSecrets, refs)
 			}
-			checkCPU(obj)
+			checkBusinessFields(obj)
 			// Race the first PATCH with a business image update. Observe a real
 			// conflict rather than simulating resourceVersion checks in a fake client.
 			var codes []int
@@ -137,7 +143,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
-				checkCPU(obj)
+				checkBusinessFields(obj)
 				containers, _, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
 				require.NoError(t, err)
 				app := containers[0].(map[string]any)
@@ -170,7 +176,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "BPFSeccompNetworkProxy", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name, Containers: []string{"app"}}, proxy, profile, AuditPolicyIdentity{}, profile != "", logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
-				checkCPU(obj)
+				checkBusinessFields(obj)
 				annotations, _, err := unstructured.NestedStringMap(obj.Object, "spec", "template", "metadata", "annotations")
 				require.NoError(t, err)
 				require.NotContains(t, annotations, legacyAppArmorPrefix+"app")

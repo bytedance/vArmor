@@ -41,6 +41,20 @@ const restartedAt = "controller.varmor.org/restartedAt"
 
 type templateMutation func(*corev1.PodTemplateSpec) error
 
+// Only diff the fields modifyPodTemplate manages. SMP also validates unchanged
+// lists, so unrelated entries such as an empty imagePullSecrets reference
+// can otherwise block every update due to a missing merge key.
+func marshalManagedTemplate(tpl *corev1.PodTemplateSpec) ([]byte, error) {
+	return json.Marshal(corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Annotations: tpl.Annotations},
+		Spec: corev1.PodSpec{
+			Containers:     tpl.Spec.Containers,
+			InitContainers: tpl.Spec.InitContainers,
+			Volumes:        tpl.Spec.Volumes,
+		},
+	})
+}
+
 // Diff two typed views of the same snapshot. Fields unknown to this client
 // are absent on both sides, so they don't become deletions in the patch.
 func workloadPatch(before *corev1.PodTemplateSpec, version string, mutate templateMutation) ([]byte, error) {
@@ -48,11 +62,11 @@ func workloadPatch(before *corev1.PodTemplateSpec, version string, mutate templa
 	if err := mutate(after); err != nil {
 		return nil, err
 	}
-	original, err := json.Marshal(before)
+	original, err := marshalManagedTemplate(before)
 	if err != nil {
 		return nil, err
 	}
-	modified, err := json.Marshal(after)
+	modified, err := marshalManagedTemplate(after)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +80,7 @@ func workloadPatch(before *corev1.PodTemplateSpec, version string, mutate templa
 		after.Annotations = make(map[string]string)
 	}
 	after.Annotations[restartedAt] = time.Now().UTC().Format(time.RFC3339)
-	modified, err = json.Marshal(after)
+	modified, err = marshalManagedTemplate(after)
 	if err != nil {
 		return nil, err
 	}

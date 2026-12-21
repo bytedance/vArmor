@@ -51,7 +51,7 @@ func TestWorkloadPatch_PreservesUnknownFields(t *testing.T) {
 		{"Deployment", appsv1.Deployment{}}, {"StatefulSet", appsv1.StatefulSet{}}, {"DaemonSet", appsv1.DaemonSet{}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			raw := []byte(`{"spec":{"template":{"spec":{"resources":{"limits":{"cpu":"500m"}},"containers":[{"name":"app","image":"demo:1","future":true,"securityContext":{"extra":"keep"}},{"name":"other","image":"sidecar","unknown":1}]}}}}`)
+			raw := []byte(`{"spec":{"template":{"spec":{"resources":{"limits":{"cpu":"500m"}},"imagePullSecrets":[{},{"name":"registry"}],"containers":[{"name":"app","image":"demo:1","future":true,"securityContext":{"extra":"keep"}},{"name":"other","image":"sidecar","unknown":1}]}}}}`)
 			for _, profile := range []string{"profile", ""} {
 				var d appsv1.Deployment
 				require.NoError(t, json.Unmarshal(raw, &d))
@@ -64,6 +64,7 @@ func TestWorkloadPatch_PreservesUnknownFields(t *testing.T) {
 				require.Equal(t, *before, d.Spec.Template)
 				require.NotContains(t, string(patch), "image")
 				require.NotContains(t, string(patch), "resources")
+				require.NotContains(t, string(patch), "imagePullSecrets")
 				var payload map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(patch, &payload))
 				require.Len(t, payload, 2)
@@ -75,6 +76,7 @@ func TestWorkloadPatch_PreservesUnknownFields(t *testing.T) {
 				}
 				var updated appsv1.Deployment
 				require.NoError(t, json.Unmarshal(raw, &updated))
+				require.Equal(t, before.Spec.ImagePullSecrets, updated.Spec.Template.Spec.ImagePullSecrets)
 				sc := updated.Spec.Template.Spec.Containers[0].SecurityContext
 				require.NotNil(t, sc)
 				if profile == "" {
