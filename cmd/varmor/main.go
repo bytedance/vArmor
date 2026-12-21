@@ -441,6 +441,16 @@ func main() {
 			os.Exit(1)
 		}
 
+		// Only trust a dedicated in-cluster identity. An external kubeconfig
+		// may authenticate as a different principal.
+		var managerUsername string
+		if inContainer {
+			namespace, sa := os.Getenv("POD_NAMESPACE"), os.Getenv("VARMOR_MANAGER_SERVICE_ACCOUNT")
+			if namespace != "" && sa != "" && sa != "default" {
+				managerUsername = "system:serviceaccount:" + namespace + ":" + sa
+			}
+		}
+
 		// Create the webhook server.
 		// It runs across all instances.
 		webhookServer, err := webhooks.NewWebhookServer(
@@ -453,6 +463,7 @@ func main() {
 			bpfExclusiveMode,
 			metricsModule,
 			workloadRegistry,
+			managerUsername,
 			logger.WithName("WEBHOOK-SERVER"))
 		if err != nil {
 			logger.WithName("SETUP").Error(err, "Failed to create webhook webhookServer")

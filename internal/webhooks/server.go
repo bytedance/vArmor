@@ -43,6 +43,7 @@ import (
 // WebhookServer contains configured TLS server with MutationWebhook.
 type WebhookServer struct {
 	server                 *http.Server
+	managerUsername        string
 	webhookRegister        *webhookconfig.Register
 	policyCacher           *policycacher.PolicyCacher
 	registry               *workload.Registry
@@ -99,6 +100,7 @@ func NewWebhookServer(
 	bpfExclusiveMode bool,
 	metricsModule *metrics.MetricsModule,
 	workloadRegistry *workload.Registry,
+	managerUsername string,
 	log logr.Logger,
 ) (*WebhookServer, error) {
 
@@ -106,6 +108,7 @@ func NewWebhookServer(
 		webhookRegister:        webhookRegister,
 		policyCacher:           policyCacher,
 		registry:               workloadRegistry,
+		managerUsername:        managerUsername,
 		enableBehaviorModeling: enableBehaviorModeling,
 		bpfExclusiveMode:       bpfExclusiveMode,
 		metricsModule:          metricsModule,
@@ -240,11 +243,29 @@ func (ws *WebhookServer) handlerFunc(handler func(request *admissionv1.Admission
 	}
 }
 
+// Controller patches are admitted as UPDATE. A stale policy cache must
+// not add protection back while the controller is removing it.
+func (ws *WebhookServer) isManagerWorkloadUpdate(req *admissionv1.AdmissionRequest) bool {
+	if ws.managerUsername == "" || req.UserInfo.Username != ws.managerUsername ||
+		req.Operation != admissionv1.Update || req.SubResource != "" ||
+		req.Resource.Group != "apps" || req.Resource.Version != "v1" {
+		return false
+	}
+	switch req.Resource.Resource {
+	case "deployments", "statefulsets", "daemonsets":
+		return true
+	}
+	return false
+}
+
 // resourceMutation mutates workloads that meet the .spec.target condition of either VarmorClusterPolicy or VarmorPolicy.
 // VarmorClusterPolicy objects have higher priority than VarmorPolicy objects. When both a VarmorClusterPolicy object and
 // a VarmorPolicy object match a workload, VarmorClusterPolicy will be used to secure the workload. When multiple
 // VarmorClusterPolicy/VarmorPolicy objects match a Workload, one will be randomly selected to secure the workload.
 func (ws *WebhookServer) resourceMutation(request *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
+	if ws.isManagerWorkloadUpdate(request) {
+		return successResponse(request.UID, nil)
+	}
 	logger := ws.log.WithName("resourceMutation()")
 
 	var clusterResponse *admissionv1.AdmissionResponse
