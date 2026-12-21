@@ -99,6 +99,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			// Race the first PATCH with a business image update. Observe a real
 			// conflict rather than simulating resourceVersion checks in a fake client.
 			var codes []int
+			var replaceOnPatch bool
 			controllerConfig := rest.CopyConfig(cfg)
 			controllerConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 				return patchTransport(func(req *http.Request) (*http.Response, error) {
@@ -111,6 +112,18 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 							return nil, fmt.Errorf("update image: %w", err)
 						}
 					}
+					if replaceOnPatch {
+						replaceOnPatch = false
+						if err := api.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+							return nil, fmt.Errorf("delete original: %w", err)
+						}
+						_, err := api.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+							"apiVersion": "apps/v1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec,
+						}}, metav1.CreateOptions{})
+						if err != nil {
+							return nil, fmt.Errorf("create replacement: %w", err)
+						}
+					}
 					resp, err := rt.RoundTrip(req)
 					if err == nil {
 						codes = append(codes, resp.StatusCode)
@@ -120,7 +133,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			})
 			controller, err := kubernetes.NewForConfig(controllerConfig)
 			require.NoError(t, err)
-			for _, profile := range []string{"test-profile", ""} {
+			for _, profile := range []string{"test-profile", "test-profile", "", ""} {
 				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
@@ -189,6 +202,18 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				}
 			}
 			require.Equal(t, []int{409, 200, 200, 200, 200}, codes)
+
+			// An identically named replacement must never receive the retry.
+			oldUID := obj.GetUID()
+			replaceOnPatch = true
+			updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, "test-profile", AuditPolicyIdentity{}, false, logr.Discard())
+			obj, err = api.Get(ctx, name, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotEqual(t, oldUID, obj.GetUID())
+			require.Equal(t, []int{409, 200, 200, 200, 200, 409}, codes)
+			_, found, err := unstructured.NestedString(obj.Object, "spec", "template", "metadata", "annotations", restartedAt)
+			require.NoError(t, err)
+			require.False(t, found)
 		})
 	}
 }

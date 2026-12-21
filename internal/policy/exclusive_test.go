@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
@@ -114,7 +115,10 @@ func TestModifyPodTemplate_ProxyIsolation(t *testing.T) {
 			tpl := &testDeployment().Spec.Template
 			name := fmt.Sprintf("profile-%d", i)
 			port := uint16(15001 + i)
-			config := &varmor.NetworkProxyConfig{ProxyPort: &port}
+			cpu := resource.MustParse(fmt.Sprintf("%dm", 100+i))
+			config := &varmor.NetworkProxyConfig{ProxyPort: &port, Resources: &varmor.ProxyResourceOverride{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: cpu},
+			}}
 			require.NoError(t, modifyPodTemplate("AppArmorBPFSeccompNetworkProxy", varmor.EnhanceProtectMode, varmor.Target{}, config, tpl, name, AuditPolicyIdentity{}, true))
 			app, proxy := tpl.Spec.Containers[0], tpl.Spec.Containers[1]
 			require.Equal(t, corev1.AppArmorProfileTypeUnconfined, app.SecurityContext.AppArmorProfile.Type)
@@ -126,6 +130,8 @@ func TestModifyPodTemplate_ProxyIsolation(t *testing.T) {
 			require.NotSame(t, proxyContainer.ReadinessProbe, proxy.ReadinessProbe)
 			require.NotSame(t, proxyInitContainer.SecurityContext, tpl.Spec.InitContainers[0].SecurityContext)
 			require.NotSame(t, proxyVolume.Secret, tpl.Spec.Volumes[0].Secret)
+			require.Contains(t, tpl.Spec.InitContainers[0].Command[2], fmt.Sprint(port))
+			require.Equal(t, cpu.MilliValue(), proxy.Resources.Requests.Cpu().MilliValue())
 			require.Equal(t, int32(port), proxy.ReadinessProbe.TCPSocket.Port.IntVal)
 			require.Equal(t, name, tpl.Spec.Volumes[0].Secret.SecretName)
 		})
