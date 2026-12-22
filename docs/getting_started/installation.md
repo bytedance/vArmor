@@ -14,6 +14,8 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
+Use a **dedicated ServiceAccount** for the manager. Helm creates one by default. To use an existing dedicated account, set `manager.serviceAccount.create=false` and `manager.serviceAccount.name=<name>`.
+
 vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.
 
 In order to install vArmor with Helm, first fetch the chart.
@@ -114,8 +116,8 @@ vArmor will only enable sandbox protection for workloads that contain a specific
 --set "manager.args={--webhookMatchLabel=KEY=VALUE}"
 ```
 
-#### Disallow Restarting the Existing Workloads
-vArmor allows users to decide whether to perform a rolling restart on all target workloads or not, when creating or deleting a policy with the `.spec.updateExistingWorkloads` field. You can disable this feature with following option. Default: enabled.
+#### Update existing workloads
+The manager can update existing Deployments, StatefulSets and DaemonSets when a policy with `spec.updateExistingWorkloads: true` is created or deleted. This feature is enabled by default. Review [reserved entries, cleanup and upgrade requirements](existing_workloads.md) before enabling it on a policy. To disable it cluster-wide, use
 
 ```bash
 --set restartExistWorkloads.enabled=false
@@ -213,6 +215,8 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 
 ## Upgrade
 
+Before upgrading, [check the manager account and RBAC](existing_workloads.md#admission-and-upgrades). Other clients sharing the manager's non-default account would also skip vArmor mutation on Deployment, StatefulSet and DaemonSet updates.
+
 You can use helm commands to upgrade, rollback, and perform other operations.
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \
@@ -238,7 +242,7 @@ If you are using the AppArmor & Seccomp enforcer, please follow these steps to u
 * Process each VarmorPolicy/VarmorClusterPolicy and its corresponding workloads one by one.
   * Delete the VarmorPolicy/VarmorClusterPolicy object
   * When the workloads' type is Deployment, StatefulSet, or DaemonSet,
-    * If you have enabled `--restartExistWorkloads`, you don't need to perform any additional steps.
-    * If `--restartExistWorkloads` is not enabled, you will need to manually remove the annotations, seccompProfiles and appArmorProfiles added by vArmor.
+    * If both `--restartExistWorkloads` and `.spec.updateExistingWorkloads` are enabled, verify that the controller has removed the managed settings before uninstalling.
+    * Otherwise, remove the annotations and profiles added by vArmor manually. Reapply the original manifest to restore overwritten settings.
   * When the workloads' type is Pod, you will need to recreate the Pod (make sure there are no annotations, seccompProfiles and appArmorProfiles added by vArmor).
 * Uninstall vArmor using Helm.

@@ -140,6 +140,19 @@ func setWebhookMatchLabel(webhookMatchLabel string, logger logr.Logger) {
 	}
 }
 
+// All manager replicas must use the same dedicated ServiceAccount. An external
+// kubeconfig may authenticate as a different identity than the Pod's account.
+func managerServiceAccountUsername(inContainer bool) string {
+	if !inContainer {
+		return ""
+	}
+	namespace, sa := os.Getenv("POD_NAMESPACE"), os.Getenv("VARMOR_MANAGER_SERVICE_ACCOUNT")
+	if namespace == "" || sa == "" || sa == "default" {
+		return ""
+	}
+	return "system:serviceaccount:" + namespace + ":" + sa
+}
+
 func main() {
 	flag.BoolVar(&agent, "agent", false, "Set this flag to run vArmor agent.")
 	flag.BoolVar(&preDelete, "preDelete", false, "Set this flag to run pre-delete hook before uninstalling vArmor.")
@@ -453,6 +466,7 @@ func main() {
 			bpfExclusiveMode,
 			metricsModule,
 			workloadRegistry,
+			managerServiceAccountUsername(inContainer),
 			logger.WithName("WEBHOOK-SERVER"))
 		if err != nil {
 			logger.WithName("SETUP").Error(err, "Failed to create webhook webhookServer")

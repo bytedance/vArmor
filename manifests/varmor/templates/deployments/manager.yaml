@@ -95,6 +95,11 @@ spec:
             fieldRef:
               apiVersion: v1
               fieldPath: metadata.namespace
+        - name: VARMOR_MANAGER_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: spec.serviceAccountName
         - name: STATUS_SERVICE_PORT
           value: "{{ .Values.manager.network.statusPort }}"
         - name: WEBHOOK_SERVICE_PORT

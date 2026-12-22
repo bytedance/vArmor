@@ -139,11 +139,11 @@ func TestNetworkProxyPodSecurityContext(t *testing.T) {
 						for pass := 0; pass < 3; pass++ {
 							switch o := obj.(type) {
 							case *appsv1.Deployment:
-								modifyDeploymentAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, config, o, "varmor-default-test", id, false)
+								require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, config, &o.Spec.Template, "varmor-default-test", id, false))
 							case *appsv1.StatefulSet:
-								modifyStatefulSetAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, config, o, "varmor-default-test", id, false)
+								require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, config, &o.Spec.Template, "varmor-default-test", id, false))
 							case *appsv1.DaemonSet:
-								modifyDaemonSetAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, config, o, "varmor-default-test", id, false)
+								require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, config, &o.Spec.Template, "varmor-default-test", id, false))
 							}
 							// Serialization verifies explicit zero/false fields and isolates the
 							// API object from the controller's container templates.
@@ -246,11 +246,11 @@ func TestModifyWorkloads_NetworkProxyTargetContainersGate(t *testing.T) {
 
 				switch o := obj.(type) {
 				case *appsv1.Deployment:
-					modifyDeploymentAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, o, "varmor-default-test", id, false)
+					require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, nil, &o.Spec.Template, "varmor-default-test", id, false))
 				case *appsv1.StatefulSet:
-					modifyStatefulSetAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, o, "varmor-default-test", id, false)
+					require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, nil, &o.Spec.Template, "varmor-default-test", id, false))
 				case *appsv1.DaemonSet:
-					modifyDaemonSetAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, o, "varmor-default-test", id, false)
+					require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, nil, &o.Spec.Template, "varmor-default-test", id, false))
 				}
 
 				podSpec := securityPodSpec(obj)
@@ -298,8 +298,8 @@ func TestModifyWorkloads_NetworkProxyTargetContainersNarrowing(t *testing.T) {
 	target := varmor.Target{Kind: "Deployment", Containers: []string{"api"}}
 	id := AuditPolicyIdentity{Kind: "VarmorPolicy", Name: "test", Namespace: "default"}
 
-	modifyDeploymentAnnotationsAndEnv("NetworkProxy", varmor.EnhanceProtectMode, target, nil, deploy,
-		"varmor-default-test", id, false)
+	require.NoError(t, modifyPodTemplate("NetworkProxy", varmor.EnhanceProtectMode, target, nil, &deploy.Spec.Template,
+		"varmor-default-test", id, false))
 
 	podSpec := securityPodSpec(deploy)
 	names := make([]string, 0, len(podSpec.Containers))

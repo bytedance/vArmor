@@ -28,8 +28,7 @@ import (
 )
 
 // TestModifyWorkloads_NoOpLeavesObjectUnchanged asserts that modifying a workload
-// with no cleanup and no injection leaves the object untouched. The caller rolls
-// it on any reflect.DeepEqual difference, including nil vs empty maps.
+// with no cleanup and no injection leaves the object untouched. Preserve nil maps on no-op paths.
 func TestModifyWorkloads_NoOpLeavesObjectUnchanged(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -89,17 +88,17 @@ func TestModifyWorkloads_NoOpLeavesObjectUnchanged(t *testing.T) {
 				case "Deployment":
 					obj := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: template}}
 					before = obj.DeepCopy()
-					modifyDeploymentAnnotationsAndEnv(tc.enforcer, tc.mode, target, nil, obj, tc.profileName, id, false)
+					require.NoError(t, modifyPodTemplate(tc.enforcer, tc.mode, target, nil, &obj.Spec.Template, tc.profileName, id, false))
 					after = obj
 				case "StatefulSet":
 					obj := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Template: template}}
 					before = obj.DeepCopy()
-					modifyStatefulSetAnnotationsAndEnv(tc.enforcer, tc.mode, target, nil, obj, tc.profileName, id, false)
+					require.NoError(t, modifyPodTemplate(tc.enforcer, tc.mode, target, nil, &obj.Spec.Template, tc.profileName, id, false))
 					after = obj
 				case "DaemonSet":
 					obj := &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: template}}
 					before = obj.DeepCopy()
-					modifyDaemonSetAnnotationsAndEnv(tc.enforcer, tc.mode, target, nil, obj, tc.profileName, id, false)
+					require.NoError(t, modifyPodTemplate(tc.enforcer, tc.mode, target, nil, &obj.Spec.Template, tc.profileName, id, false))
 					after = obj
 				}
 

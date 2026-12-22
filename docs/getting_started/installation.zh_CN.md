@@ -14,6 +14,8 @@
 
 ## 安装
 
+请为 manager 使用**专用 ServiceAccount**。Helm 默认会创建该账号。若使用已有专用账号，请设置 `manager.serviceAccount.create=false` 和 `manager.serviceAccount.name=<名称>`。
+
 vArmor 推荐使用 Helm chart 进行部署。通过 Helm 安装前，请先拉取 chart 包。
 
 ```
@@ -114,8 +116,8 @@ vArmor 只会对包含此 label 的 Workloads 开启沙箱防护。你可以使�
 --set "manager.args={--webhookMatchLabel=KEY=VALUE}"
 ```
 
-#### 禁止重启存在的工作负载
-在创建、删除策略时，vArmor 允许用户通过策略的 `.spec.updateExistingWorkloads` 字段来决定是否对目标工作负载进行滚动更新。你可以通过此选项来关闭此特性。默认值：开启。
+#### 更新存量工作负载
+创建或删除设置了 `spec.updateExistingWorkloads: true` 的策略时，manager 可以修改已有的 Deployment、StatefulSet 和 DaemonSet。此功能默认开启。为策略启用前，请阅读[保留项、清理行为和升级要求](existing_workloads.zh_CN.md)。使用以下选项可全局关闭此功能。
 
 ```bash
 --set restartExistWorkloads.enabled=false
@@ -213,6 +215,8 @@ NetworkProxy enforcer 通过 init 容器注入 iptables 规则来透明地重定
 
 ## 更新
 
+升级前请[检查 manager 账号和 RBAC](existing_workloads.zh_CN.md#准入与升级)。其他客户端若共用 manager 的非 default 账号，更新 Deployment、StatefulSet 和 DaemonSet 时也会跳过 vArmor 的准入变异。
+
 你可以使用 helm 命令进行升级、回滚等操作。
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \
@@ -237,8 +241,8 @@ helm uninstall varmor -n varmor
 * 筛选出所有使用 AppArmor 或 Seccomp enforcer 的 VarmorPolicy/VarmorClusterPolicy（`.spec.policy.enforcer` 中包含 AppArmor 或 Seccomp）
 * 逐个处理 VarmorPolicy/VarmorClusterPolicy 和对应的工作负载
   * 删除 VarmorPolicy/VarmorClusterPolicy 对象
-  * 当防护目标的类型为 Deployment, StatusfulSet, DaemonSet 时
-    * 若 `.spec.updateExistingWorkloads` 为 `true`，那么你无需其他额外工作
-    * 若 `.spec.updateExistingWorkloads` 为 `false`，你需要手动删除被 vArmor 添加的 annotations、appArmorProfiles、seccompProfiles
+  * 当防护目标的类型为 Deployment, StatefulSet, DaemonSet 时
+    * 若同时开启了 `--restartExistWorkloads` 和 `.spec.updateExistingWorkloads`，请在卸载前确认控制器已清理受管配置。
+    * 否则，请手动移除 vArmor 添加的注解和 profile。若需恢复被覆盖的配置，请重新应用业务源清单。
   * 当防护目标的类型为 Pod 时，您需要重新创建 Pod（确保 Pod 中没有被 vArmor 添加的 annotations、appArmorProfiles、seccompProfiles）
 * 通过 helm 卸载 vArmor

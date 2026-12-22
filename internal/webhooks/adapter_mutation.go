@@ -165,7 +165,7 @@ func buildCustomPatch(obj *unstructured.Unstructured, adapter workload.Adapter, 
 			return "", err
 		}
 
-		injection := buildPodTemplatePatch(ref, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
+		injection := buildPodTemplatePatch(ref, false, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
 		if injection == "" {
 			continue
 		}

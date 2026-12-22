@@ -18,21 +18,15 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"reflect"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/go-logr/logr"
-
-	appsV1 "k8s.io/api/apps/v1"
 	coreV1 "k8s.io/api/core/v1"
 	k8errors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	appsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 
@@ -306,19 +300,6 @@ var auditSinkNodeNameEnvVar = coreV1.EnvVar{
 	},
 }
 
-// auditSinkEnvNames enumerates the sink-only env var names so cleanup can strip
-// them idempotently when the NetworkProxy enforcer is removed.
-var auditSinkEnvNames = map[string]bool{
-	"NODE_NAME":            true,
-	"PROFILE_NAME":         true,
-	"POLICY_KIND":          true,
-	"POLICY_NAME":          true,
-	"POLICY_NAMESPACE":     true,
-	"VARMOR_NAMESPACE":     true,
-	"VARMOR_ENVOY_UID":     true,
-	"AUDIT_EVENT_METADATA": true,
-}
-
 // auditSinkEnvVars builds the env vars consumed by the in-sidecar kata audit
 // sink. They are injected on every sidecar (runc and kata) so the custom Envoy
 // image stays runtime-agnostic; on runc the entrypoint's connect(2) self-check
@@ -335,7 +316,7 @@ var auditSinkEnvNames = map[string]bool{
 //     when the manager has no such metadata configured.
 func auditSinkEnvVars(profileName string, id AuditPolicyIdentity, proxyUID int64) []coreV1.EnvVar {
 	envs := []coreV1.EnvVar{
-		auditSinkNodeNameEnvVar,
+		*auditSinkNodeNameEnvVar.DeepCopy(),
 		{Name: "PROFILE_NAME", Value: profileName},
 		{Name: "POLICY_KIND", Value: id.Kind},
 		{Name: "POLICY_NAME", Value: id.Name},
@@ -347,46 +328,6 @@ func auditSinkEnvVars(profileName string, id AuditPolicyIdentity, proxyUID int64
 		envs = append(envs, coreV1.EnvVar{Name: "AUDIT_EVENT_METADATA", Value: md})
 	}
 	return envs
-}
-
-// cleanupAuditFromSidecar removes the ALS socket volumeMount, the Downward API
-// env vars, and all in-sidecar audit sink env vars from the Envoy sidecar if
-// present, keeping reconciliation idempotent when the NetworkProxy enforcer is
-// removed.
-func cleanupAuditFromSidecar(containers []coreV1.Container) {
-	for i := range containers {
-		if containers[i].Name != proxyContainer.Name {
-			continue
-		}
-		filteredMounts := containers[i].VolumeMounts[:0]
-		for _, vm := range containers[i].VolumeMounts {
-			if vm.Name != proxyAuditALSVolumeMount.Name {
-				filteredMounts = append(filteredMounts, vm)
-			}
-		}
-		containers[i].VolumeMounts = filteredMounts
-
-		auditEnvNames := map[string]bool{"POD_NAME": true, "POD_NAMESPACE": true, "POD_UID": true}
-		filteredEnv := containers[i].Env[:0]
-		for _, ev := range containers[i].Env {
-			if !auditEnvNames[ev.Name] && !auditSinkEnvNames[ev.Name] {
-				filteredEnv = append(filteredEnv, ev)
-			}
-		}
-		containers[i].Env = filteredEnv
-		break
-	}
-}
-
-// cleanupAuditVolumes removes the ALS socket hostPath volume from a PodSpec.
-func cleanupAuditVolumes(volumes *[]coreV1.Volume) {
-	filtered := (*volumes)[:0]
-	for _, v := range *volumes {
-		if v.Name != proxyAuditALSVolume.Name {
-			filtered = append(filtered, v)
-		}
-	}
-	*volumes = filtered
 }
 
 // applyAuditToSidecar appends the Downward API Pod identity env vars and the
@@ -403,7 +344,9 @@ func applyAuditToSidecar(containers []coreV1.Container, profileName string, id A
 			if !microVM {
 				containers[i].VolumeMounts = append(containers[i].VolumeMounts, proxyAuditALSVolumeMount)
 			}
-			containers[i].Env = append(containers[i].Env, auditDownwardAPIEnvVars...)
+			for j := range auditDownwardAPIEnvVars {
+				containers[i].Env = append(containers[i].Env, *auditDownwardAPIEnvVars[j].DeepCopy())
+			}
 			containers[i].Env = append(containers[i].Env, auditSinkEnvVars(profileName, id, proxyUID)...)
 			break
 		}
@@ -436,75 +379,6 @@ func proxyResourceOverride(proxyConfig *varmor.NetworkProxyConfig) *varmor.Proxy
 		return nil
 	}
 	return proxyConfig.Resources
-}
-
-// cleanupMITMVolumes removes the two MITM-specific volumes from a PodSpec.
-// It is called during the cleanup phase of each modify*AnnotationsAndEnv
-// function to ensure idempotent reconciliation.
-func cleanupMITMVolumes(volumes *[]coreV1.Volume) {
-	mitmVolumeNames := map[string]bool{
-		proxyMITMTLSVolume.Name:      true,
-		proxyMITMCABundleVolume.Name: true,
-	}
-	filtered := (*volumes)[:0]
-	for _, v := range *volumes {
-		if !mitmVolumeNames[v.Name] {
-			filtered = append(filtered, v)
-		}
-	}
-	*volumes = filtered
-}
-
-// cleanupMITMFromSidecar removes the MITM TLS volumeMount from the Envoy
-// sidecar container if present.
-func cleanupMITMFromSidecar(containers []coreV1.Container) {
-	for i := range containers {
-		if containers[i].Name != proxyContainer.Name {
-			continue
-		}
-		filtered := containers[i].VolumeMounts[:0]
-		for _, vm := range containers[i].VolumeMounts {
-			if vm.Name != proxyMITMTLSVolumeMount.Name {
-				filtered = append(filtered, vm)
-			}
-		}
-		containers[i].VolumeMounts = filtered
-		break
-	}
-}
-
-// cleanupMITMFromTargetContainers removes the MITM CA bundle volumeMount and
-// the four TLS env vars from each target container. Non-target containers
-// (determined by target.Containers) are left untouched.
-func cleanupMITMFromTargetContainers(containers []coreV1.Container, target varmor.Target) {
-	for i := range containers {
-		if containers[i].Name == proxyContainer.Name || containers[i].Name == proxyInitContainer.Name {
-			continue
-		}
-		if len(target.Containers) != 0 && !varmorutils.InStringArray(containers[i].Name, target.Containers) {
-			continue
-		}
-		// Remove MITM volumeMount
-		filtered := containers[i].VolumeMounts[:0]
-		for _, vm := range containers[i].VolumeMounts {
-			if vm.Name != proxyMITMCABundleVolumeMount.Name {
-				filtered = append(filtered, vm)
-			}
-		}
-		containers[i].VolumeMounts = filtered
-		// Remove MITM env vars
-		mitmEnvNames := map[string]bool{
-			"SSL_CERT_FILE": true, "REQUESTS_CA_BUNDLE": true,
-			"NODE_EXTRA_CA_CERTS": true, "CURL_CA_BUNDLE": true,
-		}
-		filteredEnv := containers[i].Env[:0]
-		for _, ev := range containers[i].Env {
-			if !mitmEnvNames[ev.Name] {
-				filteredEnv = append(filteredEnv, ev)
-			}
-		}
-		containers[i].Env = filteredEnv
-	}
 }
 
 // applyMITMToSidecar appends the MITM TLS volumeMount to the Envoy sidecar
@@ -540,8 +414,22 @@ func applyMITMToTargetContainers(containers []coreV1.Container, target varmor.Ta
 		if len(target.Containers) != 0 && !varmorutils.InStringArray(containers[i].Name, target.Containers) {
 			continue
 		}
-		containers[i].VolumeMounts = append(containers[i].VolumeMounts, proxyMITMCABundleVolumeMount)
-		containers[i].Env = append(containers[i].Env, mitmCABundleEnvVars...)
+		c := &containers[i]
+		// Keep variable order: later entries can reference earlier ones.
+		j := slices.IndexFunc(c.VolumeMounts, func(m coreV1.VolumeMount) bool { return m.MountPath == proxyMITMCABundleVolumeMount.MountPath })
+		if j < 0 {
+			c.VolumeMounts = append(c.VolumeMounts, proxyMITMCABundleVolumeMount)
+		} else {
+			c.VolumeMounts[j] = proxyMITMCABundleVolumeMount
+		}
+		for _, want := range mitmCABundleEnvVars {
+			j := slices.IndexFunc(c.Env, func(v coreV1.EnvVar) bool { return v.Name == want.Name })
+			if j < 0 {
+				c.Env = append(c.Env, want)
+			} else {
+				c.Env[j] = want
+			}
+		}
 	}
 	return containers
 }
@@ -565,9 +453,7 @@ func NetworkProxyTargetPresent(containers []coreV1.Container, targetContainers [
 }
 
 // preserveNilAnnotations returns a writable annotations map and restores nil on
-// return when the map is still empty. reflect.DeepEqual treats nil and empty
-// maps as different, and updateWorkloadAnnotationsAndEnv rolls the workload on
-// any difference.
+// return when the map is still empty. Keep no-op mutations invisible to callers.
 func preserveNilAnnotations(tpl *coreV1.PodTemplateSpec) (restore func()) {
 	if tpl.Annotations != nil {
 		return func() {}
@@ -580,75 +466,107 @@ func preserveNilAnnotations(tpl *coreV1.PodTemplateSpec) (restore func()) {
 	}
 }
 
-func modifyDeploymentAnnotationsAndEnv(
+const (
+	legacyAppArmorPrefix = "container.apparmor.security.beta.kubernetes.io/"
+	exclusivePrefix      = "bpf-exclusive.varmor.org/"
+)
+
+// Only mark settings we write. A pre-existing Unconfined setting belongs
+// to the user, even when the same container also has a BPF annotation.
+func applyBPFExclusive(annotations map[string]string, c *coreV1.Container) {
+	key := legacyAppArmorPrefix + c.Name
+	if !varmorconfig.AppArmorGA {
+		if annotations[key] != "unconfined" {
+			annotations[key] = "unconfined"
+			annotations[exclusivePrefix+c.Name] = "annotation"
+		}
+		return
+	}
+	// Kubernetes rejects conflicting AppArmor annotations and GA fields.
+	// Keep a matching, user-owned unconfined annotation across cleanup.
+	if annotations[key] != "unconfined" {
+		delete(annotations, key)
+	}
+	if c.SecurityContext == nil {
+		c.SecurityContext = &coreV1.SecurityContext{}
+	}
+	if profile := c.SecurityContext.AppArmorProfile; profile == nil || profile.Type != coreV1.AppArmorProfileTypeUnconfined {
+		c.SecurityContext.AppArmorProfile = &coreV1.AppArmorProfile{Type: coreV1.AppArmorProfileTypeUnconfined}
+		annotations[exclusivePrefix+c.Name] = "field"
+	}
+}
+
+// The cluster version and exclusive-mode flag may have changed since injection.
+// Remove just the old override, never a subsequent user edit.
+func cleanupBPFExclusive(tpl *coreV1.PodTemplateSpec) {
+	for key, location := range tpl.Annotations {
+		name, ok := strings.CutPrefix(key, exclusivePrefix)
+		if !ok {
+			continue
+		}
+		switch location {
+		case "annotation":
+			if tpl.Annotations[legacyAppArmorPrefix+name] == "unconfined" {
+				delete(tpl.Annotations, legacyAppArmorPrefix+name)
+			}
+		case "field":
+			for _, c := range tpl.Spec.Containers {
+				if c.Name == name && c.SecurityContext != nil {
+					if p := c.SecurityContext.AppArmorProfile; p != nil && p.Type == coreV1.AppArmorProfileTypeUnconfined {
+						c.SecurityContext.AppArmorProfile = nil
+					}
+					break
+				}
+			}
+		default:
+			continue
+		}
+		delete(tpl.Annotations, key)
+	}
+}
+
+func modifyPodTemplate(
 	enforcer string,
 	mode varmor.VarmorPolicyMode,
 	target varmor.Target,
 	proxyConfig *varmor.NetworkProxyConfig,
-	deploy *appsV1.Deployment,
+	tpl *coreV1.PodTemplateSpec,
 	profileName string,
 	id AuditPolicyIdentity,
-	bpfExclusiveMode bool) {
+	bpfExclusiveMode bool) error {
 
 	e := varmortypes.GetEnforcerType(enforcer)
 
-	// Clean up first
-	for key, value := range deploy.Spec.Template.Annotations {
-		// NetworkProxy
-		if key == "pod.networkproxy.security.beta.varmor.org" && value != "unconfined" {
-			delete(deploy.Spec.Template.Annotations, key)
-			// Clean up the proxy init container
-			for index, container := range deploy.Spec.Template.Spec.InitContainers {
-				if container.Name == proxyInitContainer.Name {
-					deploy.Spec.Template.Spec.InitContainers = append(deploy.Spec.Template.Spec.InitContainers[:index], deploy.Spec.Template.Spec.InitContainers[index+1:]...)
-					break
-				}
-			}
-			// Clean up the proxy container
-			for index, container := range deploy.Spec.Template.Spec.Containers {
-				if container.Name == proxyContainer.Name {
-					deploy.Spec.Template.Spec.Containers = append(deploy.Spec.Template.Spec.Containers[:index], deploy.Spec.Template.Spec.Containers[index+1:]...)
-					break
-				}
-			}
-			// Clean up the proxy volume
-			for index, volume := range deploy.Spec.Template.Spec.Volumes {
-				if volume.Name == proxyVolume.Name {
-					deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes[:index], deploy.Spec.Template.Spec.Volumes[index+1:]...)
-					break
-				}
-			}
-			// Clean up MITM volumes, sidecar mount, and target container mounts/env
-			cleanupMITMVolumes(&deploy.Spec.Template.Spec.Volumes)
-			cleanupMITMFromSidecar(deploy.Spec.Template.Spec.Containers)
-			cleanupMITMFromTargetContainers(deploy.Spec.Template.Spec.Containers, target)
-			// Clean up audit ALS volume, sidecar mount and Downward API env (idempotent)
-			cleanupAuditVolumes(&deploy.Spec.Template.Spec.Volumes)
-			cleanupAuditFromSidecar(deploy.Spec.Template.Spec.Containers)
-		}
+	injectProxy := profileName != "" && e&varmortypes.NetworkProxy != 0 && tpl.Annotations[proxyAnnotation] != "unconfined" && NetworkProxyTargetPresent(tpl.Spec.Containers, target.Containers)
+	microVM := injectProxy && varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
+	if err := prepareProxy(tpl, target, injectProxy, injectProxy && isMITMEnabled(proxyConfig), microVM); err != nil {
+		return err
+	}
+
+	for key, value := range tpl.Annotations {
 		// BPF
 		if strings.HasPrefix(key, "container.bpf.security.beta.varmor.org/") && value != "unconfined" {
-			delete(deploy.Spec.Template.Annotations, key)
+			delete(tpl.Annotations, key)
 		}
 		// AppArmor
 		if (e & varmortypes.AppArmor) != 0 {
 			if !varmorconfig.AppArmorGA {
 				// Below Kubernetes v1.30
-				if strings.HasPrefix(key, "container.apparmor.security.beta.kubernetes.io/") && value != "unconfined" {
-					delete(deploy.Spec.Template.Annotations, key)
+				if name, ok := strings.CutPrefix(key, legacyAppArmorPrefix); ok && value != "unconfined" && tpl.Annotations[exclusivePrefix+name] != "annotation" {
+					delete(tpl.Annotations, key)
 				}
 			} else {
 				// Kubernetes v1.30 and above
 				if strings.HasPrefix(key, "container.apparmor.security.beta.varmor.org/") && value != "unconfined" {
-					delete(deploy.Spec.Template.Annotations, key)
+					delete(tpl.Annotations, key)
 					parts := strings.Split(key, "/")
 					if len(parts) != 2 {
 						continue
 					}
 					// Clean up the apparmor settings from the SecurityContext
-					for index, container := range deploy.Spec.Template.Spec.Containers {
-						if container.Name == parts[1] && deploy.Spec.Template.Spec.Containers[index].SecurityContext != nil {
-							deploy.Spec.Template.Spec.Containers[index].SecurityContext.AppArmorProfile = nil
+					for index, container := range tpl.Spec.Containers {
+						if container.Name == parts[1] && tpl.Spec.Containers[index].SecurityContext != nil {
+							tpl.Spec.Containers[index].SecurityContext.AppArmorProfile = nil
 						}
 					}
 				}
@@ -657,119 +575,69 @@ func modifyDeploymentAnnotationsAndEnv(
 		// Seccomp
 		if (e & varmortypes.Seccomp) != 0 {
 			if strings.HasPrefix(key, "container.seccomp.security.beta.varmor.org/") && value != "unconfined" {
-				delete(deploy.Spec.Template.Annotations, key)
+				delete(tpl.Annotations, key)
 				parts := strings.Split(key, "/")
 				if len(parts) != 2 {
 					continue
 				}
 				// Clean up the seccomp settings from the SecurityContext
-				for index, container := range deploy.Spec.Template.Spec.Containers {
-					if container.Name == parts[1] && deploy.Spec.Template.Spec.Containers[index].SecurityContext != nil {
-						deploy.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = nil
+				for index, container := range tpl.Spec.Containers {
+					if container.Name == parts[1] && tpl.Spec.Containers[index].SecurityContext != nil {
+						tpl.Spec.Containers[index].SecurityContext.SeccompProfile = nil
 					}
 				}
 			}
 		}
 	}
 
-	restoreAnnotations := preserveNilAnnotations(&deploy.Spec.Template)
+	// The policy may have dropped BPF since the override was written.
+	cleanupBPFExclusive(tpl)
+	restoreAnnotations := preserveNilAnnotations(tpl)
 	defer restoreAnnotations()
 
 	if profileName == "" {
-		return
+		return nil
 	}
 
-	// NetworkProxy
-	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(deploy.Spec.Template.Spec.Containers, target.Containers) {
-		if value, ok := deploy.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
-			proxyUID := varmorconfig.DefaultProxyUID
-			proxyPort := varmorconfig.DefaultProxyPort
-			proxyAdminPort := varmorconfig.DefaultProxyAdminPort
-
-			if proxyConfig != nil {
-				if proxyConfig.ProxyUID != nil {
-					proxyUID = *proxyConfig.ProxyUID
-				}
-				if proxyConfig.ProxyPort != nil {
-					proxyPort = *proxyConfig.ProxyPort
-				}
-				if proxyConfig.ProxyAdminPort != nil {
-					proxyAdminPort = *proxyConfig.ProxyAdminPort
-				}
-			}
-
-			deploy.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"] = fmt.Sprintf("localhost/%s", profileName)
-			// Add a init container
-			script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
-			proxyInitContainer.Command = []string{"sh", "-c", script}
-			deploy.Spec.Template.Spec.InitContainers = append(deploy.Spec.Template.Spec.InitContainers, proxyInitContainer)
-			// Add a proxy sidecar container
-			// Option B (kata): the sidecar always starts as root so the custom
-			// Envoy image entrypoint can run its runtime self-check and, on kata,
-			// bind the in-sidecar audit sink before dropping to the Envoy uid
-			// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
-			// harmless: the entrypoint drops to proxyUID immediately.
-			proxyContainer.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
-			proxyContainer.Resources = ResolveProxyResources(
-				proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
-			deploy.Spec.Template.Spec.Containers = append(deploy.Spec.Template.Spec.Containers, proxyContainer)
-			// Add a volume
-			proxyVolume.Secret.SecretName = profileName
-			deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes, proxyVolume)
-
-			// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
-			if isMITMEnabled(proxyConfig) {
-				applyMITMToSidecar(deploy.Spec.Template.Spec.Containers)
-				applyMITMVolumes(&deploy.Spec.Template.Spec.Volumes, profileName)
-				deploy.Spec.Template.Spec.Containers = applyMITMToTargetContainers(deploy.Spec.Template.Spec.Containers, target)
-			}
-			// Audit: add ALS socket hostPath volume + sidecar mount and
-			// Downward API Pod identity env vars. NetworkProxy violations always
-			// stream over gRPC ALS.
-			microVM := varmorconfig.IsMicroVMPod(deploy.Spec.Template.Labels, deploy.Spec.Template.Annotations, deploy.Spec.Template.Spec.RuntimeClassName)
-			applyAuditToSidecar(deploy.Spec.Template.Spec.Containers, profileName, id, proxyUID, microVM)
-			applyAuditVolumes(&deploy.Spec.Template.Spec.Volumes, microVM)
-		}
-	}
-
-	// Setting new annotations and seccomp context for AppArmor, BPF and Seccomp
-	for index, container := range deploy.Spec.Template.Spec.Containers {
+	// Configure application containers before appending the proxy sidecar.
+	for index, container := range tpl.Spec.Containers {
 		if len(target.Containers) != 0 && !varmorutils.InStringArray(container.Name, target.Containers) {
 			continue
 		}
 
 		// BPF
+		exclusive := false
 		if (e & varmortypes.BPF) != 0 {
 			key := fmt.Sprintf("container.bpf.security.beta.varmor.org/%s", container.Name)
-			if value, ok := deploy.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-				deploy.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
+			if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
+				tpl.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
 				if bpfExclusiveMode {
-					key = fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					deploy.Spec.Template.Annotations[key] = "unconfined"
+					exclusive = true
+					applyBPFExclusive(tpl.Annotations, &tpl.Spec.Containers[index])
 				}
 			}
 		}
 		// AppArmor
-		if (e & varmortypes.AppArmor) != 0 {
+		if !exclusive && (e&varmortypes.AppArmor) != 0 {
 			key := fmt.Sprintf("container.apparmor.security.beta.varmor.org/%s", container.Name)
-			if value, ok := deploy.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
+			if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
 				if !varmorconfig.AppArmorGA {
 					// Below Kubernetes v1.30
 					key = fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					if value, ok := deploy.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-						deploy.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
+					if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
+						tpl.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
 					}
 				} else {
 					// Kubernetes v1.30 and above
 					if (container.SecurityContext != nil && container.SecurityContext.AppArmorProfile != nil && container.SecurityContext.AppArmorProfile.Type == "Unconfined") ||
-						(deploy.Spec.Template.Spec.SecurityContext != nil && deploy.Spec.Template.Spec.SecurityContext.AppArmorProfile != nil && deploy.Spec.Template.Spec.SecurityContext.AppArmorProfile.Type == "Unconfined") {
+						(tpl.Spec.SecurityContext != nil && tpl.Spec.SecurityContext.AppArmorProfile != nil && tpl.Spec.SecurityContext.AppArmorProfile.Type == "Unconfined") {
 						// Do nothing
 					} else {
-						deploy.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-						if deploy.Spec.Template.Spec.Containers[index].SecurityContext == nil {
-							deploy.Spec.Template.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
+						tpl.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
+						if tpl.Spec.Containers[index].SecurityContext == nil {
+							tpl.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
 						}
-						deploy.Spec.Template.Spec.Containers[index].SecurityContext.AppArmorProfile = &coreV1.AppArmorProfile{
+						tpl.Spec.Containers[index].SecurityContext.AppArmorProfile = &coreV1.AppArmorProfile{
 							Type:             "Localhost",
 							LocalhostProfile: &profileName,
 						}
@@ -780,659 +648,85 @@ func modifyDeploymentAnnotationsAndEnv(
 		// Seccomp
 		if (e & varmortypes.Seccomp) != 0 {
 			key := fmt.Sprintf("container.seccomp.security.beta.varmor.org/%s", container.Name)
-			if value, ok := deploy.Spec.Template.Annotations[key]; ok && value == "unconfined" {
+			if value, ok := tpl.Annotations[key]; ok && value == "unconfined" {
 				continue
 			}
 			if (container.SecurityContext != nil && container.SecurityContext.Privileged != nil && *container.SecurityContext.Privileged) ||
 				(container.SecurityContext != nil && container.SecurityContext.SeccompProfile != nil && container.SecurityContext.SeccompProfile.Type == "Unconfined") ||
-				(deploy.Spec.Template.Spec.SecurityContext != nil && deploy.Spec.Template.Spec.SecurityContext.SeccompProfile != nil && deploy.Spec.Template.Spec.SecurityContext.SeccompProfile.Type == "Unconfined") {
+				(tpl.Spec.SecurityContext != nil && tpl.Spec.SecurityContext.SeccompProfile != nil && tpl.Spec.SecurityContext.SeccompProfile.Type == "Unconfined") {
 				continue
 			}
 
-			deploy.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-			if deploy.Spec.Template.Spec.Containers[index].SecurityContext == nil {
-				deploy.Spec.Template.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
+			tpl.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
+			if tpl.Spec.Containers[index].SecurityContext == nil {
+				tpl.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
 			}
 			if mode == varmor.RuntimeDefaultMode {
-				deploy.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
+				tpl.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
 					Type: "RuntimeDefault",
 				}
 			} else {
-				deploy.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
+				tpl.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
 					Type:             "Localhost",
 					LocalhostProfile: &profileName,
 				}
 			}
 		}
 	}
-}
 
-func modifyStatefulSetAnnotationsAndEnv(
-	enforcer string,
-	mode varmor.VarmorPolicyMode,
-	target varmor.Target,
-	proxyConfig *varmor.NetworkProxyConfig,
-	stateful *appsV1.StatefulSet,
-	profileName string,
-	id AuditPolicyIdentity,
-	bpfExclusiveMode bool) {
-	e := varmortypes.GetEnforcerType(enforcer)
+	if injectProxy {
+		proxyUID := varmorconfig.DefaultProxyUID
+		proxyPort := varmorconfig.DefaultProxyPort
+		proxyAdminPort := varmorconfig.DefaultProxyAdminPort
 
-	// Clean up first
-	for key, value := range stateful.Spec.Template.Annotations {
-		// NetworkProxy
-		if key == "pod.networkproxy.security.beta.varmor.org" && value != "unconfined" {
-			delete(stateful.Spec.Template.Annotations, key)
-			// Clean up the proxy init container
-			for index, container := range stateful.Spec.Template.Spec.InitContainers {
-				if container.Name == proxyInitContainer.Name {
-					stateful.Spec.Template.Spec.InitContainers = append(stateful.Spec.Template.Spec.InitContainers[:index], stateful.Spec.Template.Spec.InitContainers[index+1:]...)
-					break
-				}
+		if proxyConfig != nil {
+			if proxyConfig.ProxyUID != nil {
+				proxyUID = *proxyConfig.ProxyUID
 			}
-			// Clean up the proxy container
-			for index, container := range stateful.Spec.Template.Spec.Containers {
-				if container.Name == proxyContainer.Name {
-					stateful.Spec.Template.Spec.Containers = append(stateful.Spec.Template.Spec.Containers[:index], stateful.Spec.Template.Spec.Containers[index+1:]...)
-					break
-				}
+			if proxyConfig.ProxyPort != nil {
+				proxyPort = *proxyConfig.ProxyPort
 			}
-			// Clean up the proxy volume
-			for index, volume := range stateful.Spec.Template.Spec.Volumes {
-				if volume.Name == proxyVolume.Name {
-					stateful.Spec.Template.Spec.Volumes = append(stateful.Spec.Template.Spec.Volumes[:index], stateful.Spec.Template.Spec.Volumes[index+1:]...)
-					break
-				}
-			}
-			// Clean up MITM volumes, sidecar mount, and target container mounts/env
-			cleanupMITMVolumes(&stateful.Spec.Template.Spec.Volumes)
-			cleanupMITMFromSidecar(stateful.Spec.Template.Spec.Containers)
-			cleanupMITMFromTargetContainers(stateful.Spec.Template.Spec.Containers, target)
-			// Clean up audit ALS volume, sidecar mount and Downward API env (idempotent)
-			cleanupAuditVolumes(&stateful.Spec.Template.Spec.Volumes)
-			cleanupAuditFromSidecar(stateful.Spec.Template.Spec.Containers)
-		}
-		// BPF
-		if strings.HasPrefix(key, "container.bpf.security.beta.varmor.org/") && value != "unconfined" {
-			delete(stateful.Spec.Template.Annotations, key)
-		}
-		// AppArmor
-		if (e & varmortypes.AppArmor) != 0 {
-			if !varmorconfig.AppArmorGA {
-				// Below Kubernetes v1.30
-				if strings.HasPrefix(key, "container.apparmor.security.beta.kubernetes.io/") && value != "unconfined" {
-					delete(stateful.Spec.Template.Annotations, key)
-				}
-			} else {
-				// Kubernetes v1.30 and above
-				if strings.HasPrefix(key, "container.apparmor.security.beta.varmor.org/") && value != "unconfined" {
-					delete(stateful.Spec.Template.Annotations, key)
-					parts := strings.Split(key, "/")
-					if len(parts) != 2 {
-						continue
-					}
-					// Clean up the apparmor settings from the SecurityContext
-					for index, container := range stateful.Spec.Template.Spec.Containers {
-						if container.Name == parts[1] && stateful.Spec.Template.Spec.Containers[index].SecurityContext != nil {
-							stateful.Spec.Template.Spec.Containers[index].SecurityContext.AppArmorProfile = nil
-						}
-					}
-				}
+			if proxyConfig.ProxyAdminPort != nil {
+				proxyAdminPort = *proxyConfig.ProxyAdminPort
 			}
 		}
-		// Seccomp
-		if (e & varmortypes.Seccomp) != 0 {
-			if strings.HasPrefix(key, "container.seccomp.security.beta.varmor.org/") && value != "unconfined" {
-				delete(stateful.Spec.Template.Annotations, key)
-				parts := strings.Split(key, "/")
-				if len(parts) != 2 {
-					continue
-				}
-				// Clean up the seccomp settings from the SecurityContext
-				for index, container := range stateful.Spec.Template.Spec.Containers {
-					if container.Name == parts[1] && stateful.Spec.Template.Spec.Containers[index].SecurityContext != nil {
-						stateful.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = nil
-					}
-				}
-			}
+
+		tpl.Annotations[proxyAnnotation] = fmt.Sprintf("localhost/%s", profileName)
+		// Add an init container
+		script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
+		initContainer := proxyInitContainer.DeepCopy()
+		initContainer.Command = []string{"sh", "-c", script}
+		tpl.Spec.InitContainers = append(tpl.Spec.InitContainers, *initContainer)
+		// Add a proxy sidecar container
+		// Option B (kata): the sidecar always starts as root so the custom
+		// Envoy image entrypoint can run its runtime self-check and, on kata,
+		// bind the in-sidecar audit sink before dropping to the Envoy uid
+		// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
+		// harmless: the entrypoint drops to proxyUID immediately.
+		sidecar := proxyContainer.DeepCopy()
+		sidecar.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
+		sidecar.Resources = ResolveProxyResources(
+			proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
+		tpl.Spec.Containers = append(tpl.Spec.Containers, *sidecar)
+		// Add a volume
+		volume := proxyVolume.DeepCopy()
+		volume.Secret.SecretName = profileName
+		tpl.Spec.Volumes = append(tpl.Spec.Volumes, *volume)
+
+		// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
+		if isMITMEnabled(proxyConfig) {
+			applyMITMToSidecar(tpl.Spec.Containers)
+			applyMITMVolumes(&tpl.Spec.Volumes, profileName)
+			tpl.Spec.Containers = applyMITMToTargetContainers(tpl.Spec.Containers, target)
 		}
+		// Audit: add ALS socket hostPath volume + sidecar mount and
+		// Downward API Pod identity env vars. NetworkProxy violations always
+		// stream over gRPC ALS.
+		applyAuditToSidecar(tpl.Spec.Containers, profileName, id, proxyUID, microVM)
+		applyAuditVolumes(&tpl.Spec.Volumes, microVM)
 	}
 
-	restoreAnnotations := preserveNilAnnotations(&stateful.Spec.Template)
-	defer restoreAnnotations()
-
-	if profileName == "" {
-		return
-	}
-
-	// NetworkProxy
-	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(stateful.Spec.Template.Spec.Containers, target.Containers) {
-		if value, ok := stateful.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
-			proxyUID := varmorconfig.DefaultProxyUID
-			proxyPort := varmorconfig.DefaultProxyPort
-			proxyAdminPort := varmorconfig.DefaultProxyAdminPort
-
-			if proxyConfig != nil {
-				if proxyConfig.ProxyUID != nil {
-					proxyUID = *proxyConfig.ProxyUID
-				}
-				if proxyConfig.ProxyPort != nil {
-					proxyPort = *proxyConfig.ProxyPort
-				}
-				if proxyConfig.ProxyAdminPort != nil {
-					proxyAdminPort = *proxyConfig.ProxyAdminPort
-				}
-			}
-
-			stateful.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"] = fmt.Sprintf("localhost/%s", profileName)
-			// Add a init container
-			script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
-			proxyInitContainer.Command = []string{"sh", "-c", script}
-			stateful.Spec.Template.Spec.InitContainers = append(stateful.Spec.Template.Spec.InitContainers, proxyInitContainer)
-			// Add a proxy sidecar container
-			// Option B (kata): the sidecar always starts as root so the custom
-			// Envoy image entrypoint can run its runtime self-check and, on kata,
-			// bind the in-sidecar audit sink before dropping to the Envoy uid
-			// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
-			// harmless: the entrypoint drops to proxyUID immediately.
-			proxyContainer.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
-			proxyContainer.Resources = ResolveProxyResources(
-				proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
-			stateful.Spec.Template.Spec.Containers = append(stateful.Spec.Template.Spec.Containers, proxyContainer)
-			// Add a volume
-			proxyVolume.Secret.SecretName = profileName
-			stateful.Spec.Template.Spec.Volumes = append(stateful.Spec.Template.Spec.Volumes, proxyVolume)
-
-			// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
-			if isMITMEnabled(proxyConfig) {
-				applyMITMToSidecar(stateful.Spec.Template.Spec.Containers)
-				applyMITMVolumes(&stateful.Spec.Template.Spec.Volumes, profileName)
-				stateful.Spec.Template.Spec.Containers = applyMITMToTargetContainers(stateful.Spec.Template.Spec.Containers, target)
-			}
-			// Audit: add ALS socket hostPath volume + sidecar mount and
-			// Downward API Pod identity env vars. NetworkProxy violations always
-			// stream over gRPC ALS.
-			microVM := varmorconfig.IsMicroVMPod(stateful.Spec.Template.Labels, stateful.Spec.Template.Annotations, stateful.Spec.Template.Spec.RuntimeClassName)
-			applyAuditToSidecar(stateful.Spec.Template.Spec.Containers, profileName, id, proxyUID, microVM)
-			applyAuditVolumes(&stateful.Spec.Template.Spec.Volumes, microVM)
-		}
-	}
-
-	// Setting new annotations and seccomp context for AppArmor, BPF and Seccomp
-	for index, container := range stateful.Spec.Template.Spec.Containers {
-		if len(target.Containers) != 0 && !varmorutils.InStringArray(container.Name, target.Containers) {
-			continue
-		}
-
-		// BPF
-		if (e & varmortypes.BPF) != 0 {
-			key := fmt.Sprintf("container.bpf.security.beta.varmor.org/%s", container.Name)
-			if value, ok := stateful.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-				stateful.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-				if bpfExclusiveMode {
-					key = fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					stateful.Spec.Template.Annotations[key] = "unconfined"
-				}
-			}
-		}
-		// AppArmor
-		if (e & varmortypes.AppArmor) != 0 {
-			key := fmt.Sprintf("container.apparmor.security.beta.varmor.org/%s", container.Name)
-			if value, ok := stateful.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-				if !varmorconfig.AppArmorGA {
-					// Below Kubernetes v1.30
-					key = fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					if value, ok := stateful.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-						stateful.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-					}
-				} else {
-					// Kubernetes v1.30 and above
-					if (container.SecurityContext != nil && container.SecurityContext.AppArmorProfile != nil && container.SecurityContext.AppArmorProfile.Type == "Unconfined") ||
-						(stateful.Spec.Template.Spec.SecurityContext != nil && stateful.Spec.Template.Spec.SecurityContext.AppArmorProfile != nil && stateful.Spec.Template.Spec.SecurityContext.AppArmorProfile.Type == "Unconfined") {
-						// Do nothing
-					} else {
-						stateful.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-						if stateful.Spec.Template.Spec.Containers[index].SecurityContext == nil {
-							stateful.Spec.Template.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
-						}
-						stateful.Spec.Template.Spec.Containers[index].SecurityContext.AppArmorProfile = &coreV1.AppArmorProfile{
-							Type:             "Localhost",
-							LocalhostProfile: &profileName,
-						}
-					}
-				}
-			}
-		}
-		// Seccomp
-		if (e & varmortypes.Seccomp) != 0 {
-			key := fmt.Sprintf("container.seccomp.security.beta.varmor.org/%s", container.Name)
-			if value, ok := stateful.Spec.Template.Annotations[key]; ok && value == "unconfined" {
-				continue
-			}
-			if (container.SecurityContext != nil && container.SecurityContext.Privileged != nil && *container.SecurityContext.Privileged) ||
-				(container.SecurityContext != nil && container.SecurityContext.SeccompProfile != nil && container.SecurityContext.SeccompProfile.Type == "Unconfined") ||
-				(stateful.Spec.Template.Spec.SecurityContext != nil && stateful.Spec.Template.Spec.SecurityContext.SeccompProfile != nil && stateful.Spec.Template.Spec.SecurityContext.SeccompProfile.Type == "Unconfined") {
-				continue
-			}
-
-			stateful.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-			if stateful.Spec.Template.Spec.Containers[index].SecurityContext == nil {
-				stateful.Spec.Template.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
-			}
-			if mode == varmor.RuntimeDefaultMode {
-				stateful.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
-					Type: "RuntimeDefault",
-				}
-			} else {
-				stateful.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
-					Type:             "Localhost",
-					LocalhostProfile: &profileName,
-				}
-			}
-		}
-	}
-}
-
-func modifyDaemonSetAnnotationsAndEnv(
-	enforcer string,
-	mode varmor.VarmorPolicyMode,
-	target varmor.Target,
-	proxyConfig *varmor.NetworkProxyConfig,
-	daemon *appsV1.DaemonSet,
-	profileName string,
-	id AuditPolicyIdentity,
-	bpfExclusiveMode bool) {
-	e := varmortypes.GetEnforcerType(enforcer)
-
-	// Clean up first
-	for key, value := range daemon.Spec.Template.Annotations {
-		// NetworkProxy
-		if key == "pod.networkproxy.security.beta.varmor.org" && value != "unconfined" {
-			delete(daemon.Spec.Template.Annotations, key)
-			// Clean up the proxy init container
-			for index, container := range daemon.Spec.Template.Spec.InitContainers {
-				if container.Name == proxyInitContainer.Name {
-					daemon.Spec.Template.Spec.InitContainers = append(daemon.Spec.Template.Spec.InitContainers[:index], daemon.Spec.Template.Spec.InitContainers[index+1:]...)
-					break
-				}
-			}
-			// Clean up the proxy container
-			for index, container := range daemon.Spec.Template.Spec.Containers {
-				if container.Name == proxyContainer.Name {
-					daemon.Spec.Template.Spec.Containers = append(daemon.Spec.Template.Spec.Containers[:index], daemon.Spec.Template.Spec.Containers[index+1:]...)
-					break
-				}
-			}
-			// Clean up the proxy volume
-			for index, volume := range daemon.Spec.Template.Spec.Volumes {
-				if volume.Name == proxyVolume.Name {
-					daemon.Spec.Template.Spec.Volumes = append(daemon.Spec.Template.Spec.Volumes[:index], daemon.Spec.Template.Spec.Volumes[index+1:]...)
-					break
-				}
-			}
-			// Clean up MITM volumes, sidecar mount, and target container mounts/env
-			cleanupMITMVolumes(&daemon.Spec.Template.Spec.Volumes)
-			cleanupMITMFromSidecar(daemon.Spec.Template.Spec.Containers)
-			cleanupMITMFromTargetContainers(daemon.Spec.Template.Spec.Containers, target)
-			// Clean up audit ALS volume, sidecar mount and Downward API env (idempotent)
-			cleanupAuditVolumes(&daemon.Spec.Template.Spec.Volumes)
-			cleanupAuditFromSidecar(daemon.Spec.Template.Spec.Containers)
-		}
-		// BPF
-		if strings.HasPrefix(key, "container.bpf.security.beta.varmor.org/") && value != "unconfined" {
-			delete(daemon.Spec.Template.Annotations, key)
-		}
-		// AppArmor
-		if (e & varmortypes.AppArmor) != 0 {
-			if !varmorconfig.AppArmorGA {
-				// Below Kubernetes v1.30
-				if strings.HasPrefix(key, "container.apparmor.security.beta.kubernetes.io/") && value != "unconfined" {
-					delete(daemon.Spec.Template.Annotations, key)
-				}
-			} else {
-				// Kubernetes v1.30 and above
-				if strings.HasPrefix(key, "container.apparmor.security.beta.varmor.org/") && value != "unconfined" {
-					delete(daemon.Spec.Template.Annotations, key)
-					parts := strings.Split(key, "/")
-					if len(parts) != 2 {
-						continue
-					}
-					// Clean up the apparmor settings from the SecurityContext
-					for index, container := range daemon.Spec.Template.Spec.Containers {
-						if container.Name == parts[1] && daemon.Spec.Template.Spec.Containers[index].SecurityContext != nil {
-							daemon.Spec.Template.Spec.Containers[index].SecurityContext.AppArmorProfile = nil
-						}
-					}
-				}
-			}
-		}
-		// Seccomp
-		if (e & varmortypes.Seccomp) != 0 {
-			if strings.HasPrefix(key, "container.seccomp.security.beta.varmor.org/") && value != "unconfined" {
-				delete(daemon.Spec.Template.Annotations, key)
-				parts := strings.Split(key, "/")
-				if len(parts) != 2 {
-					continue
-				}
-				// Clean up the seccomp settings from the SecurityContext
-				for index, container := range daemon.Spec.Template.Spec.Containers {
-					if container.Name == parts[1] && daemon.Spec.Template.Spec.Containers[index].SecurityContext != nil {
-						daemon.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = nil
-					}
-				}
-			}
-		}
-	}
-
-	restoreAnnotations := preserveNilAnnotations(&daemon.Spec.Template)
-	defer restoreAnnotations()
-
-	if profileName == "" {
-		return
-	}
-
-	// NetworkProxy
-	if (e&varmortypes.NetworkProxy) != 0 && NetworkProxyTargetPresent(daemon.Spec.Template.Spec.Containers, target.Containers) {
-		if value, ok := daemon.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok || value != "unconfined" {
-			proxyUID := varmorconfig.DefaultProxyUID
-			proxyPort := varmorconfig.DefaultProxyPort
-			proxyAdminPort := varmorconfig.DefaultProxyAdminPort
-
-			if proxyConfig != nil {
-				if proxyConfig.ProxyUID != nil {
-					proxyUID = *proxyConfig.ProxyUID
-				}
-				if proxyConfig.ProxyPort != nil {
-					proxyPort = *proxyConfig.ProxyPort
-				}
-				if proxyConfig.ProxyAdminPort != nil {
-					proxyAdminPort = *proxyConfig.ProxyAdminPort
-				}
-			}
-
-			daemon.Spec.Template.Annotations["pod.networkproxy.security.beta.varmor.org"] = fmt.Sprintf("localhost/%s", profileName)
-			// Add a init container
-			script := fmt.Sprintf(scriptTemplate, proxyUID, proxyPort, proxyAdminPort)
-			proxyInitContainer.Command = []string{"sh", "-c", script}
-			daemon.Spec.Template.Spec.InitContainers = append(daemon.Spec.Template.Spec.InitContainers, proxyInitContainer)
-			// Add a proxy sidecar container
-			// Option B (kata): the sidecar always starts as root so the custom
-			// Envoy image entrypoint can run its runtime self-check and, on kata,
-			// bind the in-sidecar audit sink before dropping to the Envoy uid
-			// (VARMOR_ENVOY_UID = proxyUID) and exec-ing Envoy. On runc this is
-			// harmless: the entrypoint drops to proxyUID immediately.
-			proxyContainer.ReadinessProbe.TCPSocket.Port.IntVal = int32(proxyPort)
-			proxyContainer.Resources = ResolveProxyResources(
-				proxyResourceOverride(proxyConfig), isMITMEnabled(proxyConfig))
-			daemon.Spec.Template.Spec.Containers = append(daemon.Spec.Template.Spec.Containers, proxyContainer)
-			// Add a volume
-			proxyVolume.Secret.SecretName = profileName
-			daemon.Spec.Template.Spec.Volumes = append(daemon.Spec.Template.Spec.Volumes, proxyVolume)
-
-			// MITM: add TLS volumeMount to sidecar + extra volumes + target container injection
-			if isMITMEnabled(proxyConfig) {
-				applyMITMToSidecar(daemon.Spec.Template.Spec.Containers)
-				applyMITMVolumes(&daemon.Spec.Template.Spec.Volumes, profileName)
-				daemon.Spec.Template.Spec.Containers = applyMITMToTargetContainers(daemon.Spec.Template.Spec.Containers, target)
-			}
-			// Audit: add ALS socket hostPath volume + sidecar mount and
-			// Downward API Pod identity env vars. NetworkProxy violations always
-			// stream over gRPC ALS.
-			microVM := varmorconfig.IsMicroVMPod(daemon.Spec.Template.Labels, daemon.Spec.Template.Annotations, daemon.Spec.Template.Spec.RuntimeClassName)
-			applyAuditToSidecar(daemon.Spec.Template.Spec.Containers, profileName, id, proxyUID, microVM)
-			applyAuditVolumes(&daemon.Spec.Template.Spec.Volumes, microVM)
-		}
-	}
-
-	// Setting new annotations and seccomp context for AppArmor, BPF and Seccomp
-	for index, container := range daemon.Spec.Template.Spec.Containers {
-		if len(target.Containers) != 0 && !varmorutils.InStringArray(container.Name, target.Containers) {
-			continue
-		}
-
-		// BPF
-		if (e & varmortypes.BPF) != 0 {
-			key := fmt.Sprintf("container.bpf.security.beta.varmor.org/%s", container.Name)
-			if value, ok := daemon.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-				daemon.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-				if bpfExclusiveMode {
-					key = fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					daemon.Spec.Template.Annotations[key] = "unconfined"
-				}
-			}
-		}
-		// AppArmor
-		if (e & varmortypes.AppArmor) != 0 {
-			key := fmt.Sprintf("container.apparmor.security.beta.varmor.org/%s", container.Name)
-			if value, ok := daemon.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-				if !varmorconfig.AppArmorGA {
-					// Below Kubernetes v1.30
-					key := fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/%s", container.Name)
-					if value, ok := daemon.Spec.Template.Annotations[key]; !ok || value != "unconfined" {
-						daemon.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-					}
-				} else {
-					// Kubernetes v1.30 and above
-					if (container.SecurityContext != nil && container.SecurityContext.AppArmorProfile != nil && container.SecurityContext.AppArmorProfile.Type == "Unconfined") ||
-						(daemon.Spec.Template.Spec.SecurityContext != nil && daemon.Spec.Template.Spec.SecurityContext.AppArmorProfile != nil && daemon.Spec.Template.Spec.SecurityContext.AppArmorProfile.Type == "Unconfined") {
-						// Do nothing
-					} else {
-						daemon.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-						if daemon.Spec.Template.Spec.Containers[index].SecurityContext == nil {
-							daemon.Spec.Template.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
-						}
-						daemon.Spec.Template.Spec.Containers[index].SecurityContext.AppArmorProfile = &coreV1.AppArmorProfile{
-							Type:             "Localhost",
-							LocalhostProfile: &profileName,
-						}
-					}
-				}
-			}
-		}
-		// Seccomp
-		if (e & varmortypes.Seccomp) != 0 {
-			key := fmt.Sprintf("container.seccomp.security.beta.varmor.org/%s", container.Name)
-			if value, ok := daemon.Spec.Template.Annotations[key]; ok && value == "unconfined" {
-				continue
-			}
-			if (container.SecurityContext != nil && container.SecurityContext.Privileged != nil && *container.SecurityContext.Privileged) ||
-				(container.SecurityContext != nil && container.SecurityContext.SeccompProfile != nil && container.SecurityContext.SeccompProfile.Type == "Unconfined") ||
-				(daemon.Spec.Template.Spec.SecurityContext != nil && daemon.Spec.Template.Spec.SecurityContext.SeccompProfile != nil && daemon.Spec.Template.Spec.SecurityContext.SeccompProfile.Type == "Unconfined") {
-				continue
-			}
-
-			daemon.Spec.Template.Annotations[key] = fmt.Sprintf("localhost/%s", profileName)
-			if daemon.Spec.Template.Spec.Containers[index].SecurityContext == nil {
-				daemon.Spec.Template.Spec.Containers[index].SecurityContext = &coreV1.SecurityContext{}
-			}
-			if mode == varmor.RuntimeDefaultMode {
-				daemon.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
-					Type: "RuntimeDefault",
-				}
-			} else {
-				daemon.Spec.Template.Spec.Containers[index].SecurityContext.SeccompProfile = &coreV1.SeccompProfile{
-					Type:             "Localhost",
-					LocalhostProfile: &profileName,
-				}
-			}
-		}
-	}
-}
-
-func updateWorkloadAnnotationsAndEnv(
-	appsInterface appsv1.AppsV1Interface,
-	namespace string,
-	enforcer string,
-	mode varmor.VarmorPolicyMode,
-	target varmor.Target,
-	proxyConfig *varmor.NetworkProxyConfig,
-	profileName string,
-	id AuditPolicyIdentity,
-	bpfExclusiveMode bool,
-	logger logr.Logger) {
-
-	matchFields := make(map[string]string)
-	if target.Name != "" {
-		matchFields["metadata.name"] = target.Name
-	}
-
-	// The target must have the webhook selector label.
-	for key, value := range varmorconfig.WebhookSelectorLabel {
-		if target.Selector == nil {
-			target.Selector = &metav1.LabelSelector{}
-		}
-		if target.Selector.MatchLabels == nil {
-			target.Selector.MatchLabels = make(map[string]string)
-		}
-		target.Selector.MatchLabels[key] = value
-	}
-
-	selector, err := metav1.LabelSelectorAsSelector(target.Selector)
-	if err != nil {
-		logger.Error(err, "LabelSelectorAsSelector()")
-		return
-	}
-
-	listOpt := metav1.ListOptions{
-		LabelSelector:   selector.String(),
-		FieldSelector:   fields.Set(matchFields).String(),
-		ResourceVersion: "0",
-	}
-
-	switch target.Kind {
-	case "Deployment":
-		deploys, err := appsInterface.Deployments(namespace).List(context.Background(), listOpt)
-		if err != nil {
-			logger.Error(err, "Deployments().List()")
-			return
-		}
-
-		for _, item := range deploys.Items {
-			deploy := &item
-			regain := false
-			updateDeployment := func() error {
-				if regain {
-					deploy, err = appsInterface.Deployments(deploy.Namespace).Get(context.Background(), deploy.Name, metav1.GetOptions{})
-					if err != nil {
-						if k8errors.IsNotFound(err) {
-							return nil
-						}
-						return err
-					}
-					regain = false
-				}
-
-				deployOld := deploy.DeepCopy()
-				modifyDeploymentAnnotationsAndEnv(enforcer, mode, target, proxyConfig, deploy, profileName, id, bpfExclusiveMode)
-				if reflect.DeepEqual(deployOld, deploy) {
-					return nil
-				}
-				deploy.Spec.Template.Annotations["controller.varmor.org/restartedAt"] = time.Now().Format(time.RFC3339)
-				_, err = appsInterface.Deployments(deploy.Namespace).Update(context.Background(), deploy, metav1.UpdateOptions{})
-				if err == nil {
-					logger.Info("the target workload has been updated", "Kind", "Deployments", "namespace", deploy.Namespace, "name", deploy.Name)
-				} else {
-					regain = true
-				}
-				return err
-			}
-
-			err := retry.RetryOnConflict(retry.DefaultRetry, updateDeployment)
-			if err != nil {
-				logger.Error(err, "failed to update the target workload")
-			}
-		}
-
-	case "StatefulSet":
-		statefuls, err := appsInterface.StatefulSets(namespace).List(context.Background(), listOpt)
-		if err != nil {
-			logger.Error(err, "StatefulSets().List()")
-			return
-		}
-
-		for _, item := range statefuls.Items {
-			stateful := &item
-			regain := false
-			updateStateful := func() error {
-				if regain {
-					stateful, err = appsInterface.StatefulSets(stateful.Namespace).Get(context.Background(), stateful.Name, metav1.GetOptions{})
-					if err != nil {
-						if k8errors.IsNotFound(err) {
-							return nil
-						}
-						return err
-					}
-					regain = false
-				}
-
-				statefulOld := stateful.DeepCopy()
-				modifyStatefulSetAnnotationsAndEnv(enforcer, mode, target, proxyConfig, stateful, profileName, id, bpfExclusiveMode)
-				if reflect.DeepEqual(statefulOld, stateful) {
-					return nil
-				}
-				stateful.Spec.Template.Annotations["controller.varmor.org/restartedAt"] = time.Now().Format(time.RFC3339)
-				_, err = appsInterface.StatefulSets(stateful.Namespace).Update(context.Background(), stateful, metav1.UpdateOptions{})
-				if err == nil {
-					logger.Info("the target workload has been updated", "Kind", "StatefulSets", "namespace", stateful.Namespace, "name", stateful.Name)
-				} else {
-					regain = true
-				}
-				return err
-			}
-
-			err := retry.RetryOnConflict(retry.DefaultRetry, updateStateful)
-			if err != nil {
-				logger.Error(err, "failed to update the target workload")
-			}
-		}
-
-	case "DaemonSet":
-		daemons, err := appsInterface.DaemonSets(namespace).List(context.Background(), listOpt)
-		if err != nil {
-			logger.Error(err, "DaemonSets().List()")
-			return
-		}
-
-		if len(daemons.Items) == 0 {
-			return
-		}
-
-		for _, item := range daemons.Items {
-			daemon := &item
-			regain := false
-			updateDaemon := func() error {
-				if regain {
-					daemon, err = appsInterface.DaemonSets(daemon.Namespace).Get(context.Background(), daemon.Name, metav1.GetOptions{})
-					if err != nil {
-						if k8errors.IsNotFound(err) {
-							return nil
-						}
-						return err
-					}
-					regain = false
-				}
-
-				daemonOld := daemon.DeepCopy()
-				modifyDaemonSetAnnotationsAndEnv(enforcer, mode, target, proxyConfig, daemon, profileName, id, bpfExclusiveMode)
-				if reflect.DeepEqual(daemonOld, daemon) {
-					return nil
-				}
-				daemon.Spec.Template.Annotations["controller.varmor.org/restartedAt"] = time.Now().Format(time.RFC3339)
-				_, err = appsInterface.DaemonSets(daemon.Namespace).Update(context.Background(), daemon, metav1.UpdateOptions{})
-				if err == nil {
-					logger.Info("the target workload has been updated", "Kind", "DaemonSets", "namespace", daemon.Namespace, "name", daemon.Name)
-				} else {
-					regain = true
-				}
-				return err
-			}
-
-			err := retry.RetryOnConflict(retry.DefaultRetry, updateDaemon)
-			if err != nil {
-				logger.Error(err, "failed to update the target workload")
-			}
-		}
-	}
+	return nil
 }
 
 func forceSetOwnerReference(ap *varmor.ArmorProfile, obj interface{}, clusterScope bool) {
