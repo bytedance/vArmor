@@ -119,6 +119,21 @@ vArmor will only enable sandbox protection for workloads that contain a specific
 --set "manager.args={--webhookMatchLabel=KEY=VALUE}"
 ```
 
+#### Configure Mutating Webhook Entries
+The manager renders the shared entry for Deployment, StatefulSet, and DaemonSet (`apps`), the built-in `pod` entry, and any registered custom adapter entries. Use `manager.workloadAdapterConfig` to override `failurePolicy`, `timeoutSeconds`, or Kubernetes 1.30+ `matchConditions`, or set `enabled: false` to omit an entry when the manager rebuilds the `MutatingWebhookConfiguration`.
+
+For example, disable direct Pod CREATE admission while retaining workload-template mutation:
+
+```bash
+--set manager.workloadAdapterConfig.pod.enabled=false
+```
+
+Disabling `pod` skips admission for standalone Pods and Pod-target policies. Deployment, StatefulSet, and DaemonSet requests are still handled by the separate `apps` entry; their pod templates are patched at workload admission, so subsequently created Pods retain those changes. This does not affect already-running Pods.
+
+For a registered custom resource, use `<api-group>/<plural-resource>` as the key, for example `widgets.example.com/widgets`. The override applies to the shared webhook entry for all served versions registered with vArmor. Adapter names such as `widget-v1` are rejected at startup. The configuration is read at manager startup, and changing it rolls the manager and rebuilds the webhook configuration.
+
+Adapters for different versions of the same resource must agree on `failurePolicy`, `timeoutSeconds`, and the set of `matchConditions` before overrides apply. An unset failure policy counts as `Ignore`. An unset timeout inherits the manager's `--webhookTimeout` and differs from any fixed timeout. Match conditions are compared by name and expression, regardless of order. Operations may differ by version.
+
 #### Disallow Restarting the Existing Workloads
 vArmor allows users to decide whether to perform a rolling restart on all target workloads or not, when creating or deleting a policy with the `.spec.updateExistingWorkloads` field. You can disable this feature with following option. Default: enabled.
 
