@@ -44,6 +44,8 @@ type templateMutation func(*corev1.PodTemplateSpec) error
 // Only diff the fields modifyPodTemplate manages. SMP also validates unchanged
 // lists, so unrelated entries such as an empty imagePullSecrets reference
 // can otherwise block every update due to a missing merge key.
+// Keep this projection in sync with modifyPodTemplate. Changes to fields
+// omitted here are invisible to both change detection and patch generation.
 func marshalManagedTemplate(tpl *corev1.PodTemplateSpec) ([]byte, error) {
 	return json.Marshal(corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Annotations: tpl.Annotations},
