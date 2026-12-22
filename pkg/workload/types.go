@@ -92,10 +92,9 @@ type Adapter interface {
 	PodTemplates(obj *unstructured.Unstructured) ([]PodTemplateRef, error)
 
 	// DefaultWebhookOptions returns the webhook defaults for this adapter;
-	// runtime configuration may override individual fields. Versioned
-	// adapters of one Kind merge into one entry that keeps the first
-	// adapter's MatchConditions, so they must declare the same
-	// Name/Expression set (order irrelevant); the registry enforces this.
+	// runtime configuration may override individual fields. The registry
+	// requires versions of one Kind to agree on failure policy, timeout,
+	// and the match condition set. Operations may differ by version.
 	DefaultWebhookOptions() WebhookOptions
 }
 
