@@ -56,19 +56,30 @@ func TestResourceMutation_ExistingProxySidecar(t *testing.T) {
 				before := applyNativePatch(t, json.RawMessage(req.Object.Raw), string(create.Patch))
 				require.Contains(t, string(before), `"name":"varmor-network-proxy"`)
 
-				// A later metadata-only update must keep the entire template intact.
-				req.Operation = admissionv1.Update
-				req.OldObject.Raw = before
+				// Another webhook may change metadata and trigger a second CREATE
+				// admission. Both that call and a later UPDATE must leave the
+				// already-injected template intact.
 				req.Object.Raw = applyNativePatch(t, json.RawMessage(before), `[{"op":"add","path":"/metadata/annotations/example","value":"updated"}]`)
-				update := ws.resourceMutation(req)
-				require.True(t, update.Allowed)
-				require.Contains(t, string(update.Patch), "container."+strings.ToLower(tc.enforcer)+".security.beta.")
-				require.Contains(t, string(update.Patch), "~1app")
-				after := applyNativePatch(t, json.RawMessage(req.Object.Raw), string(update.Patch))
-				var oldObj, newObj map[string]any
+				var oldObj map[string]any
 				require.NoError(t, json.Unmarshal(before, &oldObj))
-				require.NoError(t, json.Unmarshal(after, &newObj))
-				require.Equal(t, oldObj["spec"], newObj["spec"])
+				for _, op := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update} {
+					t.Run(string(op), func(t *testing.T) {
+						next := req.DeepCopy()
+						next.Operation = op
+						if op == admissionv1.Update {
+							next.OldObject.Raw = before
+						}
+						response := ws.resourceMutation(next)
+						require.True(t, response.Allowed)
+						require.Contains(t, string(response.Patch), "container."+strings.ToLower(tc.enforcer)+".security.beta.")
+						require.Contains(t, string(response.Patch), "~1app")
+						require.NotContains(t, string(response.Patch), "~1varmor-network-proxy")
+						after := applyNativePatch(t, json.RawMessage(next.Object.Raw), string(response.Patch))
+						var newObj map[string]any
+						require.NoError(t, json.Unmarshal(after, &newObj))
+						require.Equal(t, oldObj["spec"], newObj["spec"])
+					})
+				}
 			})
 		}
 	}
@@ -79,7 +90,9 @@ func TestResourceMutation_ProxySkipBoundaries(t *testing.T) {
 		name, kind, enforcer, marker string
 		op                           admissionv1.Operation
 	}{
-		{"create", "Deployment", "SeccompNetworkProxy", "localhost/varmor-business-test", admissionv1.Create},
+		{"pod create", "Pod", "SeccompNetworkProxy", "localhost/varmor-business-test", admissionv1.Create},
+		{"standalone create", "Deployment", "Seccomp", "localhost/varmor-business-test", admissionv1.Create},
+		{"unmanaged create", "Deployment", "SeccompNetworkProxy", "unconfined", admissionv1.Create},
 		{"pod", "Pod", "SeccompNetworkProxy", "localhost/varmor-business-test", admissionv1.Update},
 		{"standalone", "Deployment", "Seccomp", "localhost/varmor-business-test", admissionv1.Update},
 		{"unmanaged", "Deployment", "SeccompNetworkProxy", "unconfined", admissionv1.Update},

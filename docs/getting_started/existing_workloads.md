@@ -40,7 +40,7 @@ The controller skips the entire workload and logs a conflict if another mount or
 
 The chart reads the manager Pod's namespace and account through the Downward API. For static deployments, map `metadata.namespace` to `POD_NAMESPACE` and `spec.serviceAccountName` to `VARMOR_MANAGER_SERVICE_ACCOUNT` via `env[].valueFrom.fieldRef.fieldPath`. Missing identity, the ServiceAccount named `default` or an external kubeconfig disables the exemption. A dedicated account in the `default` namespace is eligible.
 
-On subsequent updates to these three workloads, the webhook skips the injected `varmor-network-proxy` sidecar when applying AppArmor, BPF or Seccomp alongside NetworkProxy. It still applies profiles to targeted application containers.
+On CREATE and UPDATE of these three workloads, the webhook applies AppArmor, BPF or Seccomp alongside NetworkProxy only to targeted application containers. It skips the injected `varmor-network-proxy` sidecar even when another webhook changes the object and the API server calls vArmor again during the same CREATE request.
 
 When the policy exists first, admission may keep an application's own CA variables. Check MITM trust in both creation orders. Pod and custom resource admission are unchanged.
 

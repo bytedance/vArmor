@@ -116,9 +116,10 @@ func (ws *WebhookServer) matchAndPatchNative(
 		return nil
 	}
 
+	appsWorkload := isAppsWorkload(request) && (request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
 	if target.Name != "" && target.Name == m.GetName() {
 		logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-		patch, err := buildNativePatch(obj, isAppsWorkloadUpdate(request), entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+		patch, err := buildNativePatch(obj, appsWorkload, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 		if err != nil {
 			logger.Error(err, "ws.buildNativePatch()")
 			return nil
@@ -132,7 +133,7 @@ func (ws *WebhookServer) matchAndPatchNative(
 		}
 		if selector.Matches(labels.Set(m.GetLabels())) {
 			logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-			patch, err := buildNativePatch(obj, isAppsWorkloadUpdate(request), entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+			patch, err := buildNativePatch(obj, appsWorkload, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 			if err != nil {
 				logger.Error(err, "ws.buildNativePatch()")
 				return nil
@@ -179,7 +180,7 @@ func (ws *WebhookServer) deserializeWorkload(request *admissionv1.AdmissionReque
 // annotation prelude and its single pod-template location, including the
 // template-level annotations map ensure, after which the actual
 // per-container injection is delegated to the shared buildPodTemplatePatch.
-func buildNativePatch(obj interface{}, workloadUpdate bool, enforcer string,
+func buildNativePatch(obj interface{}, appsWorkload bool, enforcer string,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) (patch string, err error) {
 
@@ -207,9 +208,9 @@ func buildNativePatch(obj interface{}, workloadUpdate bool, enforcer string,
 		return "", fmt.Errorf("unsupported workload kind %q", target.Kind)
 	}
 
-	// On later workload updates the injected sidecar is already in containers.
-	// Keep application profiles off it, just as on initial injection.
-	skipProxySidecar := workloadUpdate && e&varmortypes.NetworkProxy != 0 &&
+	// A reinvoked CREATE or a later UPDATE can already contain the proxy.
+	// Keep application profiles off it while processing other containers.
+	skipProxySidecar := appsWorkload && e&varmortypes.NetworkProxy != 0 &&
 		strings.HasPrefix(ref.Template.Annotations["pod.networkproxy.security.beta.varmor.org"], "localhost/")
 
 	// Build the injection first. When there is none (no targeted container, or

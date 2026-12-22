@@ -246,12 +246,12 @@ func (ws *WebhookServer) handlerFunc(handler func(request *admissionv1.Admission
 // Controller patches are admitted as UPDATE. A stale policy cache must
 // not add protection back while the controller is removing it.
 func (ws *WebhookServer) isManagerWorkloadUpdate(req *admissionv1.AdmissionRequest) bool {
-	return ws.managerUsername != "" && req.UserInfo.Username == ws.managerUsername && isAppsWorkloadUpdate(req)
+	return ws.managerUsername != "" && req.UserInfo.Username == ws.managerUsername &&
+		req.Operation == admissionv1.Update && isAppsWorkload(req)
 }
 
-func isAppsWorkloadUpdate(req *admissionv1.AdmissionRequest) bool {
-	if req.Operation != admissionv1.Update || req.SubResource != "" ||
-		req.Resource.Group != "apps" || req.Resource.Version != "v1" {
+func isAppsWorkload(req *admissionv1.AdmissionRequest) bool {
+	if req.SubResource != "" || req.Resource.Group != "apps" || req.Resource.Version != "v1" {
 		return false
 	}
 	switch req.Resource.Resource {

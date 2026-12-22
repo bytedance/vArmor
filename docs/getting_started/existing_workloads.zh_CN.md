@@ -40,7 +40,7 @@ MITM 会原位覆盖已有变量，包括 `valueFrom`，统一指向 `/etc/varmo
 
 Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态部署时，请通过 `env[].valueFrom.fieldRef.fieldPath` 将 `metadata.namespace` 和 `spec.serviceAccountName` 分别注入 `POD_NAMESPACE` 和 `VARMOR_MANAGER_SERVICE_ACCOUNT`。身份缺失、账号名为 `default` 或使用外部 kubeconfig 时不启用豁免。`default` 命名空间中的专用账号仍可获得豁免。
 
-后续更新这三种工作负载时，如果策略同时使用 NetworkProxy 和 AppArmor、BPF 或 Seccomp，Webhook 会跳过已注入的 `varmor-network-proxy` 代理容器，继续为目标业务容器应用相应的 profile。
+创建或更新这三种工作负载时，如果策略同时使用 NetworkProxy 和 AppArmor、BPF 或 Seccomp，Webhook 只为目标业务容器应用相应的 profile。即使其他 Webhook 修改了对象，导致 API Server 在同一次 CREATE 请求中再次调用 vArmor，vArmor 也会跳过已注入的 `varmor-network-proxy` 代理容器。
 
 先创建策略时，Webhook 可能保留应用自定义的 CA 变量。请分别验证两种创建顺序下的 MITM 证书信任。Pod 和自定义资源的准入逻辑保持不变。
 
