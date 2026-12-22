@@ -74,7 +74,7 @@ func TestBuildNativePatch_ContainerlessTemplates(t *testing.T) {
 		for _, enforcer := range []string{"NetworkProxy", "AppArmor", "BPF", "Seccomp", "AppArmorSeccomp"} {
 			t.Run(kind+"/"+enforcer, func(t *testing.T) {
 				obj, target := containerlessWorkload(t, kind)
-				patch, err := buildNativePatch(obj, enforcer, varmor.EnhanceProtectMode, target, nil,
+				patch, err := buildNativePatch(obj, false, enforcer, varmor.EnhanceProtectMode, target, nil,
 					"varmor-testns-test", varmorpolicy.AuditPolicyIdentity{}, false, true)
 				assert.NilError(t, err)
 				assert.Equal(t, patch, "", "containerless template must produce no patch at all")
@@ -108,7 +108,7 @@ func TestBuildNativePatch_NetworkProxyPatchApplies(t *testing.T) {
 				w.Spec.Containers = []corev1.Container{app}
 			}
 
-			patch, err := buildNativePatch(obj, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+			patch, err := buildNativePatch(obj, false, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 				"varmor-testns-test", varmorpolicy.AuditPolicyIdentity{}, false, true)
 			assert.NilError(t, err)
 			assert.Assert(t, patch != "", "a valid template must still be mutated")
@@ -252,7 +252,7 @@ func TestBuildNativePatch_RawJSONMissingSpec(t *testing.T) {
 			assert.Assert(t, strings.Contains(string(remarshaled), `"containers":null`),
 				"typed decode must materialize spec.containers: %s", string(remarshaled))
 
-			patch, err := buildNativePatch(obj, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+			patch, err := buildNativePatch(obj, false, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 				"varmor-testns-test", varmorpolicy.AuditPolicyIdentity{}, false, true)
 			assert.NilError(t, err)
 			assert.Equal(t, patch, "", "containerless raw shape must produce an empty patch")

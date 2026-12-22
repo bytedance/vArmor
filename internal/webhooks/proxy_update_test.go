@@ -1,0 +1,121 @@
+// Copyright 2026 vArmor Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package webhooks
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
+	varmorconfig "github.com/bytedance/vArmor/internal/config"
+	varmorpolicy "github.com/bytedance/vArmor/internal/policy"
+)
+
+func TestResourceMutation_ExistingProxySidecar(t *testing.T) {
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+		for _, tc := range []struct {
+			enforcer string
+			ga       bool
+		}{{"AppArmor", false}, {"AppArmor", true}, {"BPF", true}, {"Seccomp", true}} {
+			t.Run(fmt.Sprintf("%s/%s/GA=%t", kind, tc.enforcer, tc.ga), func(t *testing.T) {
+				previous := varmorconfig.AppArmorGA
+				varmorconfig.AppArmorGA = tc.ga
+				t.Cleanup(func() { varmorconfig.AppArmorGA = previous })
+				ws := managerTestServer(kind, "business")
+				ws.policyCacher.PolicyEnforcer["business/test"] = tc.enforcer + "NetworkProxy"
+				if kind == "StatefulSet" {
+					ws.policyCacher.PolicyTargets["business/test"] = varmor.Target{Kind: kind, Selector: &metav1.LabelSelector{}}
+				}
+				req := &admissionv1.AdmissionRequest{
+					Name: "demo", Namespace: "business", Operation: admissionv1.Create,
+					Kind:     metav1.GroupVersionKind{Group: "apps", Version: "v1", Kind: kind},
+					Resource: metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: strings.ToLower(kind) + "s"},
+					Object:   runtime.RawExtension{Raw: []byte(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"%s","metadata":{"name":"demo"},"spec":{"template":{"metadata":{},"spec":{"containers":[{"name":"app","image":"demo:1"}]}}}}`, kind))},
+				}
+				create := ws.resourceMutation(req)
+				require.True(t, create.Allowed)
+				before := applyNativePatch(t, json.RawMessage(req.Object.Raw), string(create.Patch))
+				require.Contains(t, string(before), `"name":"varmor-network-proxy"`)
+
+				// A later metadata-only update must keep the entire template intact.
+				req.Operation = admissionv1.Update
+				req.OldObject.Raw = before
+				req.Object.Raw = applyNativePatch(t, json.RawMessage(before), `[{"op":"add","path":"/metadata/annotations/example","value":"updated"}]`)
+				update := ws.resourceMutation(req)
+				require.True(t, update.Allowed)
+				require.Contains(t, string(update.Patch), "container."+strings.ToLower(tc.enforcer)+".security.beta.")
+				require.Contains(t, string(update.Patch), "~1app")
+				after := applyNativePatch(t, json.RawMessage(req.Object.Raw), string(update.Patch))
+				var oldObj, newObj map[string]any
+				require.NoError(t, json.Unmarshal(before, &oldObj))
+				require.NoError(t, json.Unmarshal(after, &newObj))
+				require.Equal(t, oldObj["spec"], newObj["spec"])
+			})
+		}
+	}
+}
+
+func TestResourceMutation_ProxySkipBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, enforcer, marker string
+		op                           admissionv1.Operation
+	}{
+		{"create", "Deployment", "SeccompNetworkProxy", "localhost/varmor-business-test", admissionv1.Create},
+		{"pod", "Pod", "SeccompNetworkProxy", "localhost/varmor-business-test", admissionv1.Update},
+		{"standalone", "Deployment", "Seccomp", "localhost/varmor-business-test", admissionv1.Update},
+		{"unmanaged", "Deployment", "SeccompNetworkProxy", "unconfined", admissionv1.Update},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := managerTestServer(tc.kind, "business")
+			ws.policyCacher.PolicyEnforcer["business/test"] = tc.enforcer
+			template := fmt.Sprintf(`"metadata":{"name":"demo","annotations":{"pod.networkproxy.security.beta.varmor.org":%q}},"spec":{"containers":[{"name":"app"},{"name":"varmor-network-proxy"}]}`, tc.marker)
+			raw := `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"template":{` + template + `}}}`
+			if tc.kind == "Pod" {
+				raw = `{"apiVersion":"v1","kind":"Pod",` + template + `}`
+			}
+			req := &admissionv1.AdmissionRequest{
+				Name: "demo", Namespace: "business", Operation: tc.op,
+				Kind: metav1.GroupVersionKind{Kind: tc.kind}, Object: runtime.RawExtension{Raw: []byte(raw)},
+				Resource: metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+			}
+			if tc.kind == "Pod" {
+				req.Resource = metav1.GroupVersionResource{Version: "v1", Resource: "pods"}
+			}
+			require.Contains(t, string(ws.resourceMutation(req).Patch), "container.seccomp.security.beta.varmor.org~1varmor-network-proxy")
+		})
+	}
+}
+
+func TestBuildCustomPatch_ExistingProxySidecar(t *testing.T) {
+	obj := multiTemplateObjectWithNames(t, "web", "logger")
+	patchFor := func() string {
+		patch, err := buildCustomPatch(obj, newMultiTemplateFake(), "SeccompNetworkProxy", varmor.EnhanceProtectMode,
+			varmor.Target{Kind: multiTemplateGVK.Kind}, nil, "varmor-test-cr", varmorpolicy.AuditPolicyIdentity{}, false, true)
+		require.NoError(t, err)
+		return patch
+	}
+	obj = applyAdapterPatch(t, obj, patchFor())
+	patch := patchFor()
+	for _, group := range []string{"a", "b"} {
+		require.Contains(t, patch, "/spec/groups/"+group+"/metadata/annotations/container.seccomp.security.beta.varmor.org~1varmor-network-proxy")
+	}
+}

@@ -118,7 +118,7 @@ func (ws *WebhookServer) matchAndPatchNative(
 
 	if target.Name != "" && target.Name == m.GetName() {
 		logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-		patch, err := buildNativePatch(obj, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+		patch, err := buildNativePatch(obj, isAppsWorkloadUpdate(request), entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 		if err != nil {
 			logger.Error(err, "ws.buildNativePatch()")
 			return nil
@@ -132,7 +132,7 @@ func (ws *WebhookServer) matchAndPatchNative(
 		}
 		if selector.Matches(labels.Set(m.GetLabels())) {
 			logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-			patch, err := buildNativePatch(obj, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+			patch, err := buildNativePatch(obj, isAppsWorkloadUpdate(request), entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 			if err != nil {
 				logger.Error(err, "ws.buildNativePatch()")
 				return nil
@@ -178,10 +178,8 @@ func (ws *WebhookServer) deserializeWorkload(request *admissionv1.AdmissionReque
 // matchAndPatchNative; here each kind contributes its hard-coded root
 // annotation prelude and its single pod-template location, including the
 // template-level annotations map ensure, after which the actual
-// per-container injection is delegated to the shared buildPodTemplatePatch
-// so native and custom paths emit identical operations for a given
-// template. It carries no registry.
-func buildNativePatch(obj interface{}, enforcer string,
+// per-container injection is delegated to the shared buildPodTemplatePatch.
+func buildNativePatch(obj interface{}, workloadUpdate bool, enforcer string,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) (patch string, err error) {
 
@@ -209,10 +207,15 @@ func buildNativePatch(obj interface{}, enforcer string,
 		return "", fmt.Errorf("unsupported workload kind %q", target.Kind)
 	}
 
+	// On later workload updates the injected sidecar is already in containers.
+	// Keep application profiles off it, just as on initial injection.
+	skipProxySidecar := workloadUpdate && e&varmortypes.NetworkProxy != 0 &&
+		strings.HasPrefix(ref.Template.Annotations["pod.networkproxy.security.beta.varmor.org"], "localhost/")
+
 	// Build the injection first. When there is none (no targeted container, or
 	// every container opted out), leave the object untouched instead of emitting
 	// a metadata-only patch that would count as a mutation.
-	injection := buildPodTemplatePatch(ref, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
+	injection := buildPodTemplatePatch(ref, skipProxySidecar, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
 	if injection == "" {
 		return "", nil
 	}
@@ -253,7 +256,7 @@ func finalizePatch(jsonPatch string) string {
 // per-template input is the template path (empty for a root Pod,
 // "/spec/template" for the workload kinds, or an arbitrary path for a custom
 // multi-template adapter), which the builder helpers splice in verbatim.
-func buildPodTemplatePatch(ref workload.PodTemplateRef, e varmortypes.Enforcer,
+func buildPodTemplatePatch(ref workload.PodTemplateRef, skipProxySidecar bool, e varmortypes.Enforcer,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) string {
 
@@ -287,6 +290,9 @@ func buildPodTemplatePatch(ref workload.PodTemplateRef, e varmortypes.Enforcer,
 	}
 
 	for index, container := range tpl.Spec.Containers {
+		if skipProxySidecar && container.Name == "varmor-network-proxy" {
+			continue
+		}
 		if len(target.Containers) != 0 && !varmorutils.InStringArray(container.Name, target.Containers) {
 			continue
 		}
