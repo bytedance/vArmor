@@ -15,9 +15,11 @@
 package webhooks
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -92,6 +94,26 @@ func TestManagerUpdate_OtherResources(t *testing.T) {
 	}
 }
 
+// Calls can straddle a second boundary. Validate the marker and normalize
+// only its timestamp so all other operations and their order still matter.
+func normalizeMutatedAt(t *testing.T, response *admissionv1.AdmissionResponse) {
+	t.Helper()
+	var ops []json.RawMessage
+	require.NoError(t, json.Unmarshal(response.Patch, &ops))
+	require.NotEmpty(t, ops)
+	var marker map[string]string
+	require.NoError(t, json.Unmarshal(ops[len(ops)-1], &marker))
+	require.Equal(t, "replace", marker["op"])
+	require.Equal(t, "/metadata/annotations/webhook.varmor.org~1mutatedAt", marker["path"])
+	_, err := time.Parse(time.RFC3339, marker["value"])
+	require.NoError(t, err)
+	marker["value"] = "TIME_STRING"
+	ops[len(ops)-1], err = json.Marshal(marker)
+	require.NoError(t, err)
+	response.Patch, err = json.Marshal(ops)
+	require.NoError(t, err)
+}
+
 func TestManagerUpdate_BusinessAdmissionUnchanged(t *testing.T) {
 	for _, enforcer := range []string{"AppArmor", "BPF", "Seccomp", "NetworkProxy"} {
 		t.Run(enforcer, func(t *testing.T) {
@@ -107,11 +129,13 @@ func TestManagerUpdate_BusinessAdmissionUnchanged(t *testing.T) {
 			for _, op := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update} {
 				req.Operation = op
 				response := ws.resourceMutation(req)
-				require.NotEmpty(t, response.Patch)
 				identity := ws.managerUsername
 				ws.managerUsername = ""
-				require.Equal(t, ws.resourceMutation(req), response)
+				baseline := ws.resourceMutation(req)
 				ws.managerUsername = identity
+				normalizeMutatedAt(t, baseline)
+				normalizeMutatedAt(t, response)
+				require.Equal(t, baseline, response)
 			}
 		})
 	}
