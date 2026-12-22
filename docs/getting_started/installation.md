@@ -14,6 +14,8 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
+Use a **dedicated ServiceAccount** for the manager. Helm creates one by default. To use an existing dedicated account, set `manager.serviceAccount.create=false` and `manager.serviceAccount.name=<name>`.
+
 vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.
 
 In order to install vArmor with Helm, first fetch the chart.
@@ -212,6 +214,8 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 
 
 ## Upgrade
+
+Before upgrading, [check the manager account and RBAC](existing_workloads.md#admission-and-upgrades). Other clients sharing the manager's non-default account would also skip vArmor mutation on Deployment, StatefulSet and DaemonSet updates.
 
 You can use helm commands to upgrade, rollback, and perform other operations.
 ```bash

@@ -33,9 +33,12 @@ The controller skips the entire workload and logs a conflict if another mount or
 
 ## Admission and upgrades
 
-1. Update the manager ClusterRole first. Verify `patch` on the three workload types and keep `update` during the rollback window.
-2. Use a **dedicated** manager ServiceAccount. Helm trusts the account it creates by default. For an existing dedicated account set `manager.serviceAccount.create=false`, `manager.serviceAccount.name=<name>` and `manager.serviceAccount.dedicated=true`. Set `dedicated=false` for a shared account. For static deployments supply the manager namespace in `POD_NAMESPACE` and the dedicated account name in `VARMOR_MANAGER_SERVICE_ACCOUNT`. Missing identity, the default account and an external kubeconfig disable the exception.
-3. Wait for all manager replicas to upgrade, then verify policy creation and deletion. A replica with a stale policy cache could otherwise undo cleanup. The webhook skips mutation for **all** main-resource UPDATEs by that exact identity on these three `apps/v1` resources. Restrict use and impersonation of that account.
+1. Before upgrading, give all manager replicas the same **dedicated ServiceAccount**. The webhook skips mutation for **all** UPDATEs from that identity on the three `apps/v1` main resources, even when automatic workload updates are disabled. Any other client using or impersonating that account gets the same exemption. Migrate shared accounts before rollout.
+2. Helm creates `varmor-manager` by default. Set `manager.serviceAccount.name=custom-manager` to change the account name. Add `manager.serviceAccount.create=false` if that account already exists. This leaves the Deployment name unchanged. Omitting the name with `create=false` grants the manager's RBAC permissions to the namespace's `default` account.
+3. Update the manager ClusterRole first. Verify `patch` on the three workload types and keep `update` for older managers. Certificate rotation also uses `update` on the manager Deployment.
+4. Wait for all replicas to upgrade before testing policy creation and deletion. An old replica with a stale policy cache could otherwise undo cleanup.
+
+The chart reads the manager Pod's namespace and account through the Downward API. For static deployments, map `metadata.namespace` to `POD_NAMESPACE` and `spec.serviceAccountName` to `VARMOR_MANAGER_SERVICE_ACCOUNT` via `env[].valueFrom.fieldRef.fieldPath`. Missing identity, the ServiceAccount named `default` or an external kubeconfig disables the exemption. A dedicated account in the `default` namespace is eligible.
 
 Other requests retain the existing admission behavior. For example, when the policy exists first, admission may keep an application's own CA variables. Check MITM trust in both creation orders. Pod and custom resource admission are unchanged.
 

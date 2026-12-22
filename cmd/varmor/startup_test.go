@@ -34,6 +34,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestManagerServiceAccountUsername(t *testing.T) {
+	for _, tc := range []struct {
+		name, namespace, account string
+		inContainer              bool
+		want                     string
+	}{
+		{"chart default", "varmor", "varmor-manager", true, "system:serviceaccount:varmor:varmor-manager"},
+		{"custom account in default namespace", "default", "custom-manager", true, "system:serviceaccount:default:custom-manager"},
+		{"default account", "varmor", "default", true, ""},
+		{"missing namespace", "", "custom-manager", true, ""},
+		{"missing account", "varmor", "", true, ""},
+		{"external kubeconfig", "varmor", "custom-manager", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("POD_NAMESPACE", tc.namespace)
+			t.Setenv("VARMOR_MANAGER_SERVICE_ACCOUNT", tc.account)
+			assert.Equal(t, tc.want, managerServiceAccountUsername(tc.inContainer))
+		})
+	}
+}
+
 // Run the real entry point in a subprocess so signal handling and startup
 // ordering are exercised without sharing global flags or version caches.
 func TestStartupProcess(t *testing.T) {

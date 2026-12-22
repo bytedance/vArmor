@@ -95,15 +95,11 @@ spec:
             fieldRef:
               apiVersion: v1
               fieldPath: metadata.namespace
-        {{- $sa := include "varmor.manager.serviceAccountName" . }}
-        {{- $dedicated := .Values.manager.serviceAccount.create }}
-        {{- if kindIs "bool" .Values.manager.serviceAccount.dedicated }}
-          {{- $dedicated = .Values.manager.serviceAccount.dedicated }}
-        {{- end }}
-        {{- if and $dedicated (ne $sa "default") }}
         - name: VARMOR_MANAGER_SERVICE_ACCOUNT
-          value: {{ $sa | quote }}
-        {{- end }}
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: spec.serviceAccountName
         - name: STATUS_SERVICE_PORT
           value: "{{ .Values.manager.network.statusPort }}"
         - name: WEBHOOK_SERVICE_PORT

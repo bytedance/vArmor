@@ -14,6 +14,8 @@
 
 ## 安装
 
+请为 manager 使用**专用 ServiceAccount**。Helm 默认会创建该账号。若使用已有专用账号，请设置 `manager.serviceAccount.create=false` 和 `manager.serviceAccount.name=<名称>`。
+
 vArmor 推荐使用 Helm chart 进行部署。通过 Helm 安装前，请先拉取 chart 包。
 
 ```
@@ -212,6 +214,8 @@ NetworkProxy enforcer 通过 init 容器注入 iptables 规则来透明地重定
 
 
 ## 更新
+
+升级前请[检查 manager 账号和 RBAC](existing_workloads.zh_CN.md#准入与升级)。其他客户端若共用 manager 的非 default 账号，更新 Deployment、StatefulSet 和 DaemonSet 时也会跳过 vArmor 的准入变异。
 
 你可以使用 helm 命令进行升级、回滚等操作。
 ```bash

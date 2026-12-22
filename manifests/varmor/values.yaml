@@ -193,12 +193,10 @@ manager:
   replicaCount: 3
 
   serviceAccount:
+    # Use a dedicated account. The webhook skips workload updates from the
+    # manager's non-default account, including pre-created accounts.
     # Specifies whether a service account should be created
     create: true
-    # Skip workload mutation for updates from this dedicated manager account.
-    # Defaults to create. Set true for a pre-created, dedicated account only.
-    # Never enable for a shared account. The default account is always excluded.
-    dedicated: null
     # Annotations to add to the service account
     annotations: {}
     # The name of the service account to use.

@@ -33,9 +33,12 @@ MITM 会原位覆盖已有变量，包括 `valueFrom`，统一指向 `/etc/varmo
 
 ## 准入与升级
 
-1. 先升级 manager ClusterRole，验证对三种工作负载的 `patch` 权限。回退窗口内保留 `update`。
-2. manager 应使用**专用** ServiceAccount。Helm 默认信任它创建的账号。复用已有专用账号时，设置 `manager.serviceAccount.create=false`、`manager.serviceAccount.name=<名称>` 和 `manager.serviceAccount.dedicated=true`。共享账号请设置 `dedicated=false`。静态部署时，用 `POD_NAMESPACE` 指定 manager 所在命名空间，用 `VARMOR_MANAGER_SERVICE_ACCOUNT` 指定专用账号名。身份缺失、使用 default 账号或外部 kubeconfig 时不启用例外。
-3. 等所有 manager 副本升级后，再验证策略创建和删除。旧副本可能因策略缓存滞后而重新注入。Webhook 会跳过该身份对三种 `apps/v1` 主资源的**所有 UPDATE** 变异，请限制使用和模拟该身份的权限。
+1. 升级前，确保所有 manager 副本使用同一个**专用 ServiceAccount**。即使关闭存量工作负载自动更新，Webhook 也会跳过该身份对三种 `apps/v1` 主资源的**所有 UPDATE** 变异。其他使用或模拟该身份的客户端也会获得豁免。若当前共用账号，请先迁移到专用账号。
+2. Helm 默认创建 `varmor-manager` 账号。设置 `manager.serviceAccount.name=custom-manager` 可自定义账号名。若该账号已存在，再设置 `manager.serviceAccount.create=false`。这两项设置不会改变 Deployment 名称。若设置 `create=false` 却省略账号名，Helm 会将 manager 的 RBAC 权限授予该命名空间的 `default` 账号。
+3. 先升级 manager ClusterRole，验证对三种工作负载的 `patch` 权限，并为旧版 manager 保留 `update`。证书轮换时，manager 也需要 `update` 自身 Deployment 的权限。
+4. 等所有副本升级后，再验证策略创建和删除。旧副本可能因策略缓存滞后而重新注入。
+
+Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态部署时，请通过 `env[].valueFrom.fieldRef.fieldPath` 将 `metadata.namespace` 和 `spec.serviceAccountName` 分别注入 `POD_NAMESPACE` 和 `VARMOR_MANAGER_SERVICE_ACCOUNT`。身份缺失、账号名为 `default` 或使用外部 kubeconfig 时不启用豁免。`default` 命名空间中的专用账号仍可获得豁免。
 
 其他请求沿用原有准入逻辑。例如先创建策略时，Webhook 可能保留应用自定义的 CA 变量。请分别验证两种创建顺序下的 MITM 证书信任。Pod 和自定义资源的准入逻辑保持不变。
 
