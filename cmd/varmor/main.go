@@ -171,7 +171,7 @@ func main() {
 	flag.IntVar(&clientRateLimitBurst, "clientRateLimitBurst", 300, "Configure the maximum burst for throttle. Uses the client default if zero.")
 	flag.IntVar(&webhookTimeout, "webhookTimeout", int(config.WebhookTimeout), "Timeout for webhook configurations.")
 	flag.StringVar(&webhookMatchLabel, "webhookMatchLabel", "sandbox.varmor.org/enable=true", "Configure the matchLabel of webhook configuration, the valid format is key=value or nil")
-	flag.StringVar(&workloadAdapterConfigRaw, "workloadAdapterConfig", "", "Per-adapter webhook overrides as a YAML map keyed by adapter name, e.g. {\"example-adapter\":{\"failurePolicy\":\"Ignore\",\"timeoutSeconds\":10}}. Built-in keys are deployment, statefulset, daemonset and pod. matchConditions are validated by the API server at registration and require Kubernetes 1.30+.")
+	flag.StringVar(&workloadAdapterConfigRaw, "workloadAdapterConfig", "", "Per-webhook-entry YAML overrides keyed by apps (Deployment, StatefulSet, DaemonSet), pod, or a registered custom <api-group>/<plural-resource>. Fields: enabled, failurePolicy (Ignore|Fail), timeoutSeconds (1-30), matchConditions (Kubernetes 1.30+). Example: {\"apps\":{\"failurePolicy\":\"Fail\"},\"widgets.example.com/widgets\":{\"timeoutSeconds\":10}}")
 	flag.DurationVar(&statusUpdateCycle, "statusUpdateCycle", time.Hour*2, "Configure the status update cycle for VarmorPolicy and ArmorProfile")
 	flag.StringVar(&auditLogPaths, "auditLogPaths", "/var/log/audit/audit.log|/var/log/kern.log", "Configure the file search list to select the audit log file and read the AppArmor and Seccomp audit events. Please use a vertical bar to separate the file paths, the first valid file will be used to track the audit events.")
 	flag.StringVar(&logFormat, "logFormat", "text", "Log format (text or json). Default is text.")
@@ -403,8 +403,6 @@ func main() {
 			os.Exit(1)
 		}
 
-		// Parse once here so a malformed blob exits early; semantic checks run
-		// in Register() before the existing MWC is deleted.
 		workloadAdapterConfig, err := webhookconfig.ParseWorkloadAdapterConfig(workloadAdapterConfigRaw)
 		if err != nil {
 			logger.WithName("SETUP").Error(err, "failed to parse --workloadAdapterConfig")

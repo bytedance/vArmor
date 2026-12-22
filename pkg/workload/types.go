@@ -114,6 +114,7 @@ type PodTemplateRef struct {
 // default. The runtime configuration may override these values.
 type WebhookOptions struct {
 	// FailurePolicy is the admission failure policy (Ignore or Fail).
+	// An empty value defaults to Ignore.
 	FailurePolicy admissionregistrationv1.FailurePolicyType
 
 	// TimeoutSeconds is the webhook timeout; zero means use the manager
@@ -128,13 +129,14 @@ type WebhookOptions struct {
 	Operations []admissionregistrationv1.OperationType
 }
 
-// WorkloadAdapterConfig is one --workloadAdapterConfig map entry, keyed by a
-// lower-cased built-in kind or a custom adapter Name(). Nil scalars inherit
-// defaults; a non-nil value replaces (an explicit empty MatchConditions clears
-// the inherited ones). Enabled defaults to true; false omits the entry at
-// registration only.
+// WorkloadAdapterConfig is one --workloadAdapterConfig map entry, keyed by
+// apps (Deployment, StatefulSet and DaemonSet), pod, or a registered custom
+// <api-group>/<plural-resource> shared by all served versions of that resource.
+// Nil scalars inherit defaults; a non-nil value replaces (an explicit empty
+// MatchConditions clears the inherited ones). Enabled defaults to true; false
+// omits this entry from the rebuilt MutatingWebhookConfiguration.
 type WorkloadAdapterConfig struct {
-	// Enabled toggles registration of this adapter's webhook entry.
+	// Enabled toggles registration of this webhook entry.
 	Enabled *bool `yaml:"enabled,omitempty"`
 
 	// FailurePolicy overrides the admission failure policy.
@@ -143,7 +145,7 @@ type WorkloadAdapterConfig struct {
 	// TimeoutSeconds overrides the webhook timeout in seconds (1..30).
 	TimeoutSeconds *int32 `yaml:"timeoutSeconds,omitempty"`
 
-	// MatchConditions replaces the webhook's CEL match conditions. These are
-	// honored by the API server only from Kubernetes 1.30 onwards.
+	// MatchConditions replaces the webhook's CEL match conditions. vArmor
+	// requires Kubernetes 1.30 or later for entries with match conditions.
 	MatchConditions []admissionregistrationv1.MatchCondition `yaml:"matchConditions,omitempty"`
 }

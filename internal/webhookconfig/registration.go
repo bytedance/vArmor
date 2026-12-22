@@ -108,8 +108,7 @@ func NewRegister(
 
 // Register clean up the old webhooks and re-creates admission webhooks configs on cluster
 func (wrc *Register) Register() error {
-	// Validate locally-checkable config before removing the current MWC;
-	// see validateAdapterConfig for the API-server-side CEL residual.
+	// Reject invalid overrides before deleting the existing webhooks.
 	if err := wrc.validateAdapterConfig(); err != nil {
 		return err
 	}
@@ -180,19 +179,15 @@ func (wrc *Register) createResourceMutatingWebhookConfiguration(caData []byte) e
 	return nil
 }
 
-// builtinWebhookSpec is one native-kind entry; separate entries let each
-// WorkloadAdapterConfig key apply independently.
 type builtinWebhookSpec struct {
-	// configKey is the --workloadAdapterConfig map key (lower-cased Kind).
 	configKey  string
 	name       string
 	rule       admissionregistrationapi.Rule
 	operations []admissionregistrationapi.OperationType
 }
 
-// builtinWebhookSpecs returns the four native entries in stable order. The
-// Pod entry keeps its historical name; the three apps kinds use the same
-// mutate-<resource>.<group>.varmor.org naming as custom adapters.
+// builtinWebhookSpecs lists native entries in render order. The workload
+// entry shares one override across the three apps kinds.
 func builtinWebhookSpecs() []builtinWebhookSpec {
 	createUpdate := []admissionregistrationapi.OperationType{
 		admissionregistrationapi.Create, admissionregistrationapi.Update,
@@ -200,21 +195,9 @@ func builtinWebhookSpecs() []builtinWebhookSpec {
 	createOnly := []admissionregistrationapi.OperationType{admissionregistrationapi.Create}
 	return []builtinWebhookSpec{
 		{
-			configKey:  "deployment",
-			name:       config.MutatingDeploymentWebhookName,
-			rule:       appsResourceWebhookRule("deployments"),
-			operations: createUpdate,
-		},
-		{
-			configKey:  "statefulset",
-			name:       config.MutatingStatefulSetWebhookName,
-			rule:       appsResourceWebhookRule("statefulsets"),
-			operations: createUpdate,
-		},
-		{
-			configKey:  "daemonset",
-			name:       config.MutatingDaemonSetWebhookName,
-			rule:       appsResourceWebhookRule("daemonsets"),
+			configKey:  "apps",
+			name:       config.MutatingWorkloadWebhookName,
+			rule:       workloadResourceWebhookRule(),
 			operations: createUpdate,
 		},
 		{
@@ -237,10 +220,9 @@ func (wrc *Register) generateMutatingWebhookConfig(
 	for _, spec := range specs {
 		override := wrc.adapterConfig[spec.configKey]
 		if override.Enabled != nil && !*override.Enabled {
-			// Disabled: omit this entry from the rebuilt MWC.
 			continue
 		}
-		settings := builtInAdmissionSettings(wrc.timeoutSeconds).withOverride(override)
+		settings := defaultAdmissionSettings(wrc.timeoutSeconds).withOverride(override)
 		webhooks = append(webhooks, generateMutatingWebhook(
 			spec.name,
 			clientConfig,
@@ -295,9 +277,9 @@ func generateMutatingWebhook(
 	}
 }
 
-func appsResourceWebhookRule(resource string) admissionregistrationapi.Rule {
+func workloadResourceWebhookRule() admissionregistrationapi.Rule {
 	return admissionregistrationapi.Rule{
-		Resources:   []string{resource},
+		Resources:   []string{"daemonsets", "deployments", "statefulsets"},
 		APIGroups:   []string{"apps"},
 		APIVersions: []string{"v1"},
 	}
