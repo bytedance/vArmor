@@ -126,10 +126,14 @@ func (c *ClusterPolicyController) addVarmorClusterPolicy(obj interface{}) {
 func (c *ClusterPolicyController) deleteVarmorClusterPolicy(obj interface{}) {
 	logger := c.log.WithName("DeleteFunc()")
 
-	vcp := obj.(*varmor.VarmorClusterPolicy)
+	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
+	if err != nil {
+		logger.Error(err, "cache.DeletionHandlingMetaNamespaceKeyFunc()")
+		return
+	}
 
 	logger.V(2).Info("enqueue VarmorClusterPolicy")
-	c.enqueueClusterPolicy(vcp, logger)
+	c.queue.Add(key)
 }
 
 func (c *ClusterPolicyController) updateVarmorClusterPolicy(oldObj, newObj interface{}) {

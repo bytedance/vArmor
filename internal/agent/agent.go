@@ -343,7 +343,16 @@ func (agent *Agent) addArmorProfile(obj interface{}) {
 func (agent *Agent) deleteArmorProfile(obj interface{}) {
 	logger := agent.log.WithName("DeleteFunc()")
 
-	ap := obj.(*varmor.ArmorProfile)
+	// When the informer misses a delete, it delivers the last known state of
+	// the object wrapped in a tombstone.
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	ap, ok := obj.(*varmor.ArmorProfile)
+	if !ok {
+		logger.Error(fmt.Errorf("unexpected object type %T", obj), "illegal object")
+		return
+	}
 
 	if ap.Name != ap.Spec.Profile.Name {
 		// This shouldn't have happened.
