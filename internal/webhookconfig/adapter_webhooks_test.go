@@ -126,19 +126,24 @@ func TestCustomAdapterWebhooks_CustomOptionsAndMatchConditions(t *testing.T) {
 }
 
 func TestCustomAdapterWebhooks_MultiVersionMergesOneEntry(t *testing.T) {
+	withServerVersion(t, "1", "30")
 	v1 := widgetFake()
-	v2 := widgetFake()
+	v1.Options = workload.WebhookOptions{FailurePolicy: admissionregistrationapi.Fail, TimeoutSeconds: 20}
+	v2 := v1
 	v2.AdapterName = "widget-v2"
 	v2.AdapterGVK.Version = "v2"
 	v2.AdapterGVR.Version = "v2"
 	registry := workloadtest.NewRegistry(t, v1, v2)
 	wrc := &Register{registry: registry, timeoutSeconds: 10}
 
+	require.NoError(t, wrc.validateAdapterConfig())
 	entries := wrc.customAdapterWebhooks(testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy)
 	require.Len(t, entries, 1, "versions of one Kind share one entry instead of colliding names")
 
 	entry := entries[0]
 	assert.Equal(t, "mutate-widgets.widgets.example.com.varmor.org", entry.Name)
+	assert.Equal(t, ptr.To(admissionregistrationapi.Fail), entry.FailurePolicy)
+	assert.Equal(t, ptr.To(int32(20)), entry.TimeoutSeconds)
 	require.Len(t, entry.Rules, 2)
 
 	versions := []string{entry.Rules[0].APIVersions[0], entry.Rules[1].APIVersions[0]}
@@ -189,12 +194,26 @@ func TestGenerateMutatingWebhookConfig_AppendsCustomEntries(t *testing.T) {
 		want := withoutRegistry.generateMutatingWebhookConfig(
 			config.MutatingWebhookConfigurationName, clientConfig, admissionregistrationapi.IfNeededReinvocationPolicy)
 
-		require.Len(t, got.Webhooks, 4)
-		assert.Equal(t, config.MutatingDeploymentWebhookName, got.Webhooks[0].Name)
-		assert.Equal(t, config.MutatingStatefulSetWebhookName, got.Webhooks[1].Name)
-		assert.Equal(t, config.MutatingDaemonSetWebhookName, got.Webhooks[2].Name)
-		assert.Equal(t, config.MutatingPodWebhookName, got.Webhooks[3].Name)
+		require.Len(t, got.Webhooks, 2)
 		assert.Equal(t, want, got)
+
+		apps, pod := got.Webhooks[0], got.Webhooks[1]
+		assert.Equal(t, config.MutatingWorkloadWebhookName, apps.Name)
+		assert.Equal(t, config.MutatingPodWebhookName, pod.Name)
+		assert.Equal(t, []admissionregistrationapi.RuleWithOperations{{
+			Operations: []admissionregistrationapi.OperationType{admissionregistrationapi.Create, admissionregistrationapi.Update},
+			Rule:       admissionregistrationapi.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"daemonsets", "deployments", "statefulsets"}},
+		}}, apps.Rules)
+		assert.Equal(t, []admissionregistrationapi.RuleWithOperations{{
+			Operations: []admissionregistrationapi.OperationType{admissionregistrationapi.Create},
+			Rule:       admissionregistrationapi.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"pods"}},
+		}}, pod.Rules)
+		for _, entry := range got.Webhooks {
+			assert.Equal(t, ptr.To(admissionregistrationapi.Ignore), entry.FailurePolicy, entry.Name)
+			assert.Equal(t, ptr.To(int32(10)), entry.TimeoutSeconds, entry.Name)
+			assert.Nil(t, entry.MatchConditions, entry.Name)
+			assert.Equal(t, &metav1.LabelSelector{MatchLabels: config.WebhookSelectorLabel}, entry.ObjectSelector, entry.Name)
+		}
 	})
 
 	t.Run("custom adapters append after the built-in entries", func(t *testing.T) {
@@ -202,102 +221,74 @@ func TestGenerateMutatingWebhookConfig_AppendsCustomEntries(t *testing.T) {
 		cfg := wrc.generateMutatingWebhookConfig(
 			config.MutatingWebhookConfigurationName, clientConfig, admissionregistrationapi.IfNeededReinvocationPolicy)
 
-		require.Len(t, cfg.Webhooks, 5)
-		assert.Equal(t, config.MutatingDeploymentWebhookName, cfg.Webhooks[0].Name)
-		assert.Equal(t, config.MutatingStatefulSetWebhookName, cfg.Webhooks[1].Name)
-		assert.Equal(t, config.MutatingDaemonSetWebhookName, cfg.Webhooks[2].Name)
-		assert.Equal(t, config.MutatingPodWebhookName, cfg.Webhooks[3].Name)
-		assert.Equal(t, "mutate-widgets.widgets.example.com.varmor.org", cfg.Webhooks[4].Name)
+		require.Len(t, cfg.Webhooks, 3)
+		assert.Equal(t, config.MutatingWorkloadWebhookName, cfg.Webhooks[0].Name)
+		assert.Equal(t, config.MutatingPodWebhookName, cfg.Webhooks[1].Name)
+		assert.Equal(t, "mutate-widgets.widgets.example.com.varmor.org", cfg.Webhooks[2].Name)
 		assert.Equal(t, config.MutatingWebhookConfigurationName, cfg.Name)
 	})
 }
 
-func TestBuiltinWebhookSpecs_PerKindRulesAndOperations(t *testing.T) {
-	specs := builtinWebhookSpecs()
-	require.Len(t, specs, 4)
-
-	byKey := make(map[string]builtinWebhookSpec, len(specs))
-	for _, spec := range specs {
-		byKey[spec.configKey] = spec
-	}
-
-	deployment := byKey["deployment"]
-	assert.Equal(t, config.MutatingDeploymentWebhookName, deployment.name)
-	assert.Equal(t, []string{"deployments"}, deployment.rule.Resources)
-	assert.Equal(t, []string{"apps"}, deployment.rule.APIGroups)
-	assert.Equal(t, []admissionregistrationapi.OperationType{
-		admissionregistrationapi.Create, admissionregistrationapi.Update,
-	}, deployment.operations)
-
-	statefulSet := byKey["statefulset"]
-	assert.Equal(t, config.MutatingStatefulSetWebhookName, statefulSet.name)
-	assert.Equal(t, []string{"statefulsets"}, statefulSet.rule.Resources)
-
-	daemonSet := byKey["daemonset"]
-	assert.Equal(t, config.MutatingDaemonSetWebhookName, daemonSet.name)
-	assert.Equal(t, []string{"daemonsets"}, daemonSet.rule.Resources)
-
-	pod := byKey["pod"]
-	assert.Equal(t, config.MutatingPodWebhookName, pod.name)
-	assert.Equal(t, []string{"pods"}, pod.rule.Resources)
-	assert.Equal(t, []string{""}, pod.rule.APIGroups)
-	assert.Equal(t, []admissionregistrationapi.OperationType{admissionregistrationapi.Create}, pod.operations)
-}
-
-func TestGenerateMutatingWebhookConfig_DefaultBuiltinSettings(t *testing.T) {
-	wrc := &Register{timeoutSeconds: 10}
-	cfg := wrc.generateMutatingWebhookConfig(
-		config.MutatingWebhookConfigurationName, testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy)
-
-	require.Len(t, cfg.Webhooks, 4)
-	for _, entry := range cfg.Webhooks {
-		require.NotNil(t, entry.FailurePolicy)
-		assert.Equal(t, admissionregistrationapi.Ignore, *entry.FailurePolicy, entry.Name)
-		require.NotNil(t, entry.TimeoutSeconds)
-		assert.Equal(t, int32(10), *entry.TimeoutSeconds, entry.Name)
-		assert.Nil(t, entry.MatchConditions, entry.Name)
-		require.NotNil(t, entry.ObjectSelector)
-		assert.Equal(t, config.WebhookSelectorLabel, entry.ObjectSelector.MatchLabels)
-	}
-}
-
-func TestGenerateMutatingWebhookConfig_BuiltinOverridesAndDisable(t *testing.T) {
+func TestGenerateMutatingWebhookConfig_BuiltinOverrides(t *testing.T) {
 	conditions := []admissionregistrationapi.MatchCondition{{Name: "c1", Expression: "true"}}
 	wrc := &Register{
 		timeoutSeconds: 10,
 		adapterConfig: map[string]workload.WorkloadAdapterConfig{
-			"deployment": {
+			"apps": {
 				FailurePolicy:   ptr.To(admissionregistrationapi.Fail),
 				TimeoutSeconds:  ptr.To(int32(30)),
 				MatchConditions: conditions,
 			},
-			"statefulset": {TimeoutSeconds: ptr.To(int32(5))},
-			"pod":         {Enabled: ptr.To(false)},
+			"pod": {TimeoutSeconds: ptr.To(int32(5))},
 		},
 	}
 
 	cfg := wrc.generateMutatingWebhookConfig(
 		config.MutatingWebhookConfigurationName, testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy)
 
-	require.Len(t, cfg.Webhooks, 3, "pod is omitted when enabled=false; the other three remain")
-	assert.Equal(t, config.MutatingDeploymentWebhookName, cfg.Webhooks[0].Name)
-	assert.Equal(t, config.MutatingStatefulSetWebhookName, cfg.Webhooks[1].Name)
-	assert.Equal(t, config.MutatingDaemonSetWebhookName, cfg.Webhooks[2].Name)
+	require.Len(t, cfg.Webhooks, 2)
+	assert.Equal(t, config.MutatingWorkloadWebhookName, cfg.Webhooks[0].Name)
+	assert.Equal(t, config.MutatingPodWebhookName, cfg.Webhooks[1].Name)
 
-	deployment := cfg.Webhooks[0]
-	require.NotNil(t, deployment.FailurePolicy)
-	assert.Equal(t, admissionregistrationapi.Fail, *deployment.FailurePolicy)
-	require.NotNil(t, deployment.TimeoutSeconds)
-	assert.Equal(t, int32(30), *deployment.TimeoutSeconds)
-	assert.Equal(t, conditions, deployment.MatchConditions)
+	workload := cfg.Webhooks[0]
+	require.NotNil(t, workload.FailurePolicy)
+	assert.Equal(t, admissionregistrationapi.Fail, *workload.FailurePolicy)
+	require.NotNil(t, workload.TimeoutSeconds)
+	assert.Equal(t, int32(30), *workload.TimeoutSeconds)
+	assert.Equal(t, conditions, workload.MatchConditions)
 
-	statefulSet := cfg.Webhooks[1]
-	assert.Equal(t, admissionregistrationapi.Ignore, *statefulSet.FailurePolicy, "unset policy inherits Ignore")
-	assert.Equal(t, int32(5), *statefulSet.TimeoutSeconds)
+	pod := cfg.Webhooks[1]
+	assert.Equal(t, admissionregistrationapi.Ignore, *pod.FailurePolicy, "unset policy inherits Ignore")
+	assert.Equal(t, int32(5), *pod.TimeoutSeconds)
+	assert.Nil(t, pod.MatchConditions)
+}
 
-	daemonSet := cfg.Webhooks[2]
-	assert.Equal(t, int32(10), *daemonSet.TimeoutSeconds, "unset timeout inherits global")
-	assert.Nil(t, daemonSet.MatchConditions)
+func TestGenerateMutatingWebhookConfig_BuiltinDisabledEntryOmitted(t *testing.T) {
+	tests := []struct {
+		name        string
+		disabledKey string
+		wantName    string
+	}{
+		{name: "apps", disabledKey: "apps", wantName: config.MutatingPodWebhookName},
+		{name: "pod", disabledKey: "pod", wantName: config.MutatingWorkloadWebhookName},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wrc := &Register{
+				timeoutSeconds: 10,
+				adapterConfig: map[string]workload.WorkloadAdapterConfig{
+					tt.disabledKey: {Enabled: ptr.To(false)},
+				},
+			}
+
+			cfg := wrc.generateMutatingWebhookConfig(
+				config.MutatingWebhookConfigurationName, testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy)
+
+			require.Len(t, cfg.Webhooks, 1)
+			assert.Equal(t, tt.wantName, cfg.Webhooks[0].Name)
+		})
+	}
 }
 
 func TestCustomAdapterWebhooks_OverrideFailurePolicyTimeoutConditions(t *testing.T) {
@@ -308,7 +299,7 @@ func TestCustomAdapterWebhooks_OverrideFailurePolicyTimeoutConditions(t *testing
 		registry:       registry,
 		timeoutSeconds: 10,
 		adapterConfig: map[string]workload.WorkloadAdapterConfig{
-			"widget-v1": {
+			"widgets.example.com/widgets": {
 				FailurePolicy:   ptr.To(admissionregistrationapi.Fail),
 				TimeoutSeconds:  ptr.To(int32(20)),
 				MatchConditions: conditions,
@@ -324,18 +315,6 @@ func TestCustomAdapterWebhooks_OverrideFailurePolicyTimeoutConditions(t *testing
 	assert.Equal(t, conditions, entry.MatchConditions)
 }
 
-func TestCustomAdapterWebhooks_DisabledOmitsEntry(t *testing.T) {
-	registry := workloadtest.NewRegistry(t, widgetFake())
-	wrc := &Register{
-		registry:       registry,
-		timeoutSeconds: 10,
-		adapterConfig: map[string]workload.WorkloadAdapterConfig{
-			"widget-v1": {Enabled: ptr.To(false)},
-		},
-	}
-	assert.Empty(t, wrc.customAdapterWebhooks(testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy))
-}
-
 func TestCustomAdapterWebhooks_EmptyMatchConditionsClearsDefaults(t *testing.T) {
 	fake := widgetFake()
 	fake.Options = workload.WebhookOptions{
@@ -348,7 +327,7 @@ func TestCustomAdapterWebhooks_EmptyMatchConditionsClearsDefaults(t *testing.T) 
 		registry:       registry,
 		timeoutSeconds: 10,
 		adapterConfig: map[string]workload.WorkloadAdapterConfig{
-			"widget-v1": {MatchConditions: []admissionregistrationapi.MatchCondition{}},
+			"widgets.example.com/widgets": {MatchConditions: []admissionregistrationapi.MatchCondition{}},
 		},
 	}
 
@@ -366,7 +345,7 @@ func TestParseWorkloadAdapterConfig(t *testing.T) {
 
 	t.Run("yaml full override", func(t *testing.T) {
 		raw := `
-deployment:
+apps:
   failurePolicy: Fail
   timeoutSeconds: 15
   matchConditions:
@@ -374,64 +353,64 @@ deployment:
       expression: "true"
 pod:
   enabled: false
-widget-v1:
+widgets.example.com/widgets:
   timeoutSeconds: 30
 `
 		cfg, err := ParseWorkloadAdapterConfig(raw)
 		require.NoError(t, err)
 		require.Len(t, cfg, 3)
 
-		deployment := cfg["deployment"]
-		require.NotNil(t, deployment.FailurePolicy)
-		assert.Equal(t, admissionregistrationapi.Fail, *deployment.FailurePolicy)
-		require.NotNil(t, deployment.TimeoutSeconds)
-		assert.Equal(t, int32(15), *deployment.TimeoutSeconds)
-		require.Len(t, deployment.MatchConditions, 1)
-		assert.Equal(t, "c1", deployment.MatchConditions[0].Name)
+		workload := cfg["apps"]
+		require.NotNil(t, workload.FailurePolicy)
+		assert.Equal(t, admissionregistrationapi.Fail, *workload.FailurePolicy)
+		require.NotNil(t, workload.TimeoutSeconds)
+		assert.Equal(t, int32(15), *workload.TimeoutSeconds)
+		require.Len(t, workload.MatchConditions, 1)
+		assert.Equal(t, "c1", workload.MatchConditions[0].Name)
 
 		pod := cfg["pod"]
 		require.NotNil(t, pod.Enabled)
 		assert.False(t, *pod.Enabled)
 
-		assert.Equal(t, int32(30), *cfg["widget-v1"].TimeoutSeconds)
+		assert.Equal(t, int32(30), *cfg["widgets.example.com/widgets"].TimeoutSeconds)
 	})
 
 	t.Run("json is accepted", func(t *testing.T) {
-		raw := `{"deployment":{"failurePolicy":"Ignore","timeoutSeconds":7}}`
+		raw := `{"apps":{"failurePolicy":"Ignore","timeoutSeconds":7}}`
 		cfg, err := ParseWorkloadAdapterConfig(raw)
 		require.NoError(t, err)
-		assert.Equal(t, admissionregistrationapi.Ignore, *cfg["deployment"].FailurePolicy)
-		assert.Equal(t, int32(7), *cfg["deployment"].TimeoutSeconds)
+		assert.Equal(t, admissionregistrationapi.Ignore, *cfg["apps"].FailurePolicy)
+		assert.Equal(t, int32(7), *cfg["apps"].TimeoutSeconds)
 	})
 
 	t.Run("malformed yaml errors", func(t *testing.T) {
-		_, err := ParseWorkloadAdapterConfig("deployment: [unclosed")
+		_, err := ParseWorkloadAdapterConfig("apps: [unclosed")
 		require.Error(t, err)
 	})
 
 	t.Run("unknown field rejected", func(t *testing.T) {
-		_, err := ParseWorkloadAdapterConfig("deployment:\n  failurePolic: Fail\n")
+		_, err := ParseWorkloadAdapterConfig("apps:\n  failurePolic: Fail\n")
 		require.Error(t, err)
 	})
 
 	t.Run("wrong value type rejected", func(t *testing.T) {
-		_, err := ParseWorkloadAdapterConfig("deployment:\n  timeoutSeconds: soon\n")
+		_, err := ParseWorkloadAdapterConfig("apps:\n  timeoutSeconds: soon\n")
 		require.Error(t, err)
 	})
 
 	t.Run("explicit empty conditions stay non-nil", func(t *testing.T) {
-		cfg, err := ParseWorkloadAdapterConfig("deployment:\n  matchConditions: []\n")
+		cfg, err := ParseWorkloadAdapterConfig("apps:\n  matchConditions: []\n")
 		require.NoError(t, err)
-		assert.NotNil(t, cfg["deployment"].MatchConditions)
-		assert.Empty(t, cfg["deployment"].MatchConditions)
+		assert.NotNil(t, cfg["apps"].MatchConditions)
+		assert.Empty(t, cfg["apps"].MatchConditions)
 	})
 }
 
 func TestValidateWorkloadAdapterConfig(t *testing.T) {
 	known := map[string]struct{}{
-		"deployment": {},
-		"pod":        {},
-		"widget-v1":  {},
+		"apps":                        {},
+		"pod":                         {},
+		"widgets.example.com/widgets": {},
 	}
 	validCondition := []admissionregistrationapi.MatchCondition{{Name: "c", Expression: "true"}}
 	tooManyConditions := make([]admissionregistrationapi.MatchCondition, maxMatchConditions+1)
@@ -450,7 +429,7 @@ func TestValidateWorkloadAdapterConfig(t *testing.T) {
 		{
 			name: "valid full config",
 			cfg: map[string]workload.WorkloadAdapterConfig{
-				"deployment": {
+				"apps": {
 					FailurePolicy:   ptr.To(admissionregistrationapi.Fail),
 					TimeoutSeconds:  ptr.To(int32(30)),
 					MatchConditions: validCondition,
@@ -463,7 +442,14 @@ func TestValidateWorkloadAdapterConfig(t *testing.T) {
 			cfg: map[string]workload.WorkloadAdapterConfig{
 				"builtin": {},
 			},
-			wantErr: "does not match a built-in kind",
+			wantErr: `unknown key "builtin"`,
+		},
+		{
+			name: "legacy per-kind apps key is not an alias",
+			cfg: map[string]workload.WorkloadAdapterConfig{
+				"deployment": {},
+			},
+			wantErr: `unknown key "deployment"`,
 		},
 		{
 			name: "invalid failure policy",
@@ -569,7 +555,7 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 			registry:       workloadtest.NewRegistry(t, adapterWithDefaultMC),
 			timeoutSeconds: 10,
 			adapterConfig: map[string]workload.WorkloadAdapterConfig{
-				"widget-v1": {MatchConditions: []admissionregistrationapi.MatchCondition{}},
+				"widgets.example.com/widgets": {MatchConditions: []admissionregistrationapi.MatchCondition{}},
 			},
 		}
 		require.NoError(t, wrc.validateAdapterConfig())
@@ -607,6 +593,49 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 		wrc := &Register{registry: workloadtest.NewRegistry(t, adapterWithDefaultMC), timeoutSeconds: 10}
 		require.NoError(t, wrc.validateAdapterConfig())
 	})
+}
+
+func TestValidateAdapterConfig_AdapterNameKeyRejected(t *testing.T) {
+	withServerVersion(t, "1", "30")
+	wrc := &Register{
+		registry:       workloadtest.NewRegistry(t, widgetFake()),
+		timeoutSeconds: 10,
+		adapterConfig: map[string]workload.WorkloadAdapterConfig{
+			"widget-v1": {Enabled: ptr.To(false)},
+		},
+	}
+	err := wrc.validateAdapterConfig()
+	require.ErrorContains(t, err, `unknown key "widget-v1"`)
+	assert.ErrorContains(t, err, "valid keys: apps, pod, widgets.example.com/widgets")
+}
+
+func TestCustomAdapterWebhooks_GroupResourceKeyDisablesAllRegisteredVersions(t *testing.T) {
+	withServerVersion(t, "1", "30")
+	v1 := widgetFake()
+	v2 := v1
+	v2.AdapterName = "widget-v2"
+	v2.AdapterGVK.Version = "v2"
+	v2.AdapterGVR.Version = "v2"
+
+	for _, tt := range []struct {
+		name     string
+		adapters []workload.Adapter
+	}{
+		{"v2 only", []workload.Adapter{v2}},
+		{"v1 sorts before v2", []workload.Adapter{v2, v1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wrc := &Register{
+				registry:       workloadtest.NewRegistry(t, tt.adapters...),
+				timeoutSeconds: 10,
+				adapterConfig: map[string]workload.WorkloadAdapterConfig{
+					"widgets.example.com/widgets": {Enabled: ptr.To(false)},
+				},
+			}
+			require.NoError(t, wrc.validateAdapterConfig())
+			assert.Empty(t, wrc.customAdapterWebhooks(testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy))
+		})
+	}
 }
 
 func TestIsMatchConditionsSupported(t *testing.T) {

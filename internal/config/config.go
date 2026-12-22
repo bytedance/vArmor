@@ -121,14 +121,8 @@ var (
 	// MutatingWebhookConfigurationDebugName default resource mutating webhook configuration name for debug mode
 	MutatingWebhookConfigurationDebugName = "varmor-resource-mutating-webhook-cfg-debug"
 
-	// MutatingDeploymentWebhookName is the name of the apps/v1 Deployment resource mutating webhook.
-	MutatingDeploymentWebhookName = "mutate-deployments.apps.varmor.org"
-
-	// MutatingStatefulSetWebhookName is the name of the apps/v1 StatefulSet resource mutating webhook.
-	MutatingStatefulSetWebhookName = "mutate-statefulsets.apps.varmor.org"
-
-	// MutatingDaemonSetWebhookName is the name of the apps/v1 DaemonSet resource mutating webhook.
-	MutatingDaemonSetWebhookName = "mutate-daemonsets.apps.varmor.org"
+	// MutatingWorkloadWebhookName is the name of workload resource mutating webhook
+	MutatingWorkloadWebhookName = "mutateworkload.varmor.org"
 
 	// MutatingPodWebhookName is the name of pod resource mutating webhook
 	MutatingPodWebhookName = "mutatepod.varmor.org"
