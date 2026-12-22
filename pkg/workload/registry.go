@@ -168,11 +168,17 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 			if expected := r.resourceByKind[kind]; expected != gvr.Resource {
 				return nil, fmt.Errorf("workload: adapter %q GVR resource %q for Kind %q must match resource %q used by adapter %q; all served versions share one REST collection", name, gvr.Resource, kind, expected, r.byKind[kind][0].Name())
 			}
-			// The merged entry keeps only the first adapter's
-			// MatchConditions, so served versions must declare the same
-			// Name/Expression set.
+			// All versions share one webhook entry. A zero timeout means
+			// inherit, which is distinct from pinning a specific value.
 			first := r.byKind[kind][0]
-			if !matchConditionsEqual(first.DefaultWebhookOptions().MatchConditions, a.DefaultWebhookOptions().MatchConditions) {
+			defaults, opts := first.DefaultWebhookOptions(), a.DefaultWebhookOptions()
+			if cmp.Or(opts.FailurePolicy, admissionregistrationv1.Ignore) != cmp.Or(defaults.FailurePolicy, admissionregistrationv1.Ignore) {
+				return nil, fmt.Errorf("workload: adapter %q declares a different FailurePolicy from adapter %q serving the same Kind %q; versioned adapters share one webhook entry", name, first.Name(), kind)
+			}
+			if opts.TimeoutSeconds != defaults.TimeoutSeconds {
+				return nil, fmt.Errorf("workload: adapter %q declares a different TimeoutSeconds from adapter %q serving the same Kind %q; versioned adapters share one webhook entry", name, first.Name(), kind)
+			}
+			if !matchConditionsEqual(defaults.MatchConditions, opts.MatchConditions) {
 				return nil, fmt.Errorf("workload: adapter %q declares MatchConditions that differ from adapter %q serving the same Kind %q; versioned adapters share one webhook entry whose MatchConditions come from the first adapter, so divergent conditions would be silently dropped", name, first.Name(), kind)
 			}
 		} else {
