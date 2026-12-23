@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	appsclient "k8s.io/client-go/kubernetes/typed/apps/v1"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/retry"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
@@ -100,6 +101,16 @@ func workloadPatch(before *corev1.PodTemplateSpec, version string, mutate templa
 	})
 }
 
+// Limit individual requests so a stalled API connection cannot block every
+// subsequent update for this policy. A large batch has no overall time limit.
+const workloadRequestTimeout = 2 * time.Minute
+
+func listWorkloads[T any](ctx context.Context, list func(context.Context, metav1.ListOptions) (T, error), opts metav1.ListOptions) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, workloadRequestTimeout)
+	defer cancel()
+	return list(ctx, opts)
+}
+
 type workloadClient[T metav1.Object] interface {
 	Get(context.Context, string, metav1.GetOptions) (T, error)
 	Patch(context.Context, string, types.PatchType, []byte, metav1.PatchOptions, ...string) (T, error)
@@ -117,9 +128,14 @@ func patchWorkload[T metav1.Object](ctx context.Context, u workloadUpdate, clien
 	log := u.logger.WithValues("kind", u.target.Kind, "namespace", item.GetNamespace(), "name", name)
 	first := true
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !first {
 			// A new version may have different labels, containers or even a new owner.
-			current, err := client.Get(ctx, name, metav1.GetOptions{})
+			getCtx, cancel := context.WithTimeout(ctx, workloadRequestTimeout)
+			current, err := client.Get(getCtx, name, metav1.GetOptions{})
+			cancel()
 			if err != nil {
 				return err
 			}
@@ -134,7 +150,9 @@ func patchWorkload[T metav1.Object](ctx context.Context, u workloadUpdate, clien
 		if err != nil || patch == nil {
 			return err
 		}
-		_, err = client.Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+		patchCtx, cancel := context.WithTimeout(ctx, workloadRequestTimeout)
+		defer cancel()
+		_, err = client.Patch(patchCtx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
 		if err == nil {
 			log.Info("patched pod template")
 		}
@@ -145,7 +163,29 @@ func patchWorkload[T metav1.Object](ctx context.Context, u workloadUpdate, clien
 	}
 }
 
+// Capture only the inputs needed for the patch. Queued tasks can outlive
+// reconciliation and must not retain entire policies or generated profiles.
+func (e *workloadUpdateExecutor) submitAdd(apps appsclient.AppsV1Interface, id AuditPolicyIdentity,
+	spec *varmor.VarmorPolicySpec, profileName string, exclusive bool, logger logr.Logger) {
+	key := cache.NewObjectName(id.Namespace, id.Name).String()
+	target, enforcer, mode := spec.Target, spec.Policy.Enforcer, spec.Policy.Mode
+	proxyConfig := spec.Policy.NetworkProxyConfig
+	e.submit(key, func(ctx context.Context) {
+		updateWorkloadAnnotationsAndEnv(ctx, apps, id.Namespace, enforcer, mode, target, proxyConfig, profileName, id, exclusive, logger)
+	})
+}
+
+func (e *workloadUpdateExecutor) submitDelete(apps appsclient.AppsV1Interface, namespace, name, enforcer string,
+	target varmor.Target, logger logr.Logger) {
+	// Use the same key across UIDs so recreation waits for the old cleanup.
+	key := cache.NewObjectName(namespace, name).String()
+	e.submit(key, func(ctx context.Context) {
+		updateWorkloadAnnotationsAndEnv(ctx, apps, namespace, enforcer, "", target, nil, "", AuditPolicyIdentity{}, false, logger)
+	})
+}
+
 func updateWorkloadAnnotationsAndEnv(
+	ctx context.Context,
 	appsInterface appsclient.AppsV1Interface,
 	namespace string,
 	enforcer string,
@@ -157,7 +197,6 @@ func updateWorkloadAnnotationsAndEnv(
 	bpfExclusiveMode bool,
 	logger logr.Logger) {
 
-	ctx := context.Background()
 	filter := target.Selector.DeepCopy()
 	if filter == nil {
 		filter = &metav1.LabelSelector{}
@@ -173,7 +212,9 @@ func updateWorkloadAnnotationsAndEnv(
 		logger.Error(err, "invalid workload selector")
 		return
 	}
-	opts := metav1.ListOptions{LabelSelector: selector.String(), ResourceVersion: "0"}
+	// Each task must see writes from the previous task. A stale list can
+	// produce an empty patch, bypassing conflict detection entirely.
+	opts := metav1.ListOptions{LabelSelector: selector.String()}
 	if target.Name != "" {
 		opts.FieldSelector = fields.OneTermEqualSelector("metadata.name", target.Name).String()
 	}
@@ -182,32 +223,41 @@ func updateWorkloadAnnotationsAndEnv(
 	}}
 	switch target.Kind {
 	case "Deployment":
-		list, err := appsInterface.Deployments(namespace).List(ctx, opts)
+		list, err := listWorkloads(ctx, appsInterface.Deployments(namespace).List, opts)
 		if err != nil {
 			logger.Error(err, "failed to list Deployments", "namespace", namespace)
 			return
 		}
 		for i := range list.Items {
+			if ctx.Err() != nil {
+				return
+			}
 			item := &list.Items[i]
 			patchWorkload(ctx, u, appsInterface.Deployments(item.Namespace), item, func(obj *appsv1.Deployment) *corev1.PodTemplateSpec { return &obj.Spec.Template })
 		}
 	case "StatefulSet":
-		list, err := appsInterface.StatefulSets(namespace).List(ctx, opts)
+		list, err := listWorkloads(ctx, appsInterface.StatefulSets(namespace).List, opts)
 		if err != nil {
 			logger.Error(err, "failed to list StatefulSets", "namespace", namespace)
 			return
 		}
 		for i := range list.Items {
+			if ctx.Err() != nil {
+				return
+			}
 			item := &list.Items[i]
 			patchWorkload(ctx, u, appsInterface.StatefulSets(item.Namespace), item, func(obj *appsv1.StatefulSet) *corev1.PodTemplateSpec { return &obj.Spec.Template })
 		}
 	case "DaemonSet":
-		list, err := appsInterface.DaemonSets(namespace).List(ctx, opts)
+		list, err := listWorkloads(ctx, appsInterface.DaemonSets(namespace).List, opts)
 		if err != nil {
 			logger.Error(err, "failed to list DaemonSets", "namespace", namespace)
 			return
 		}
 		for i := range list.Items {
+			if ctx.Err() != nil {
+				return
+			}
 			item := &list.Items[i]
 			patchWorkload(ctx, u, appsInterface.DaemonSets(item.Namespace), item, func(obj *appsv1.DaemonSet) *corev1.PodTemplateSpec { return &obj.Spec.Template })
 		}
