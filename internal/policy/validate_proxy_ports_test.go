@@ -72,11 +72,11 @@ func TestValidatePolicy_EffectiveProxyPorts(t *testing.T) {
 					assert.Equal(t, string(before), string(after), "validation must not default the input in place")
 				}
 				t.Run("create", func(t *testing.T) {
-					valid, msg := ValidateAddPolicy(p, true, workloadtest.NewRegistry(t))
+					valid, msg := ValidateAddPolicy(p, true, workloadtest.NewRegistry(t), false)
 					check(t, valid, msg)
 				})
 				t.Run("controller update", func(t *testing.T) {
-					valid, msg := ValidateUpdatePolicy(p, "NetworkProxy", spec.Target, nil)
+					valid, msg := ValidateUpdatePolicy(p, "NetworkProxy", spec.Target, nil, false)
 					check(t, valid, msg)
 				})
 				t.Run("unchanged ports update", func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestValidatePolicy_EffectiveProxyPorts(t *testing.T) {
 					if old == nil {
 						old = &varmor.NetworkProxyConfig{}
 					}
-					valid, msg := ValidateUpdatePolicy(p, "NetworkProxy", spec.Target, old)
+					valid, msg := ValidateUpdatePolicy(p, "NetworkProxy", spec.Target, old, false)
 					check(t, valid, msg)
 				})
 			})
@@ -116,7 +116,7 @@ func TestValidateUpdatePolicy_EffectiveProxyPortsImmutable(t *testing.T) {
 				if kind == "VarmorClusterPolicy" {
 					p = &varmor.VarmorClusterPolicy{Spec: spec}
 				}
-				valid, msg := ValidateUpdatePolicy(p, "NetworkProxy", spec.Target, tc.old)
+				valid, msg := ValidateUpdatePolicy(p, "NetworkProxy", spec.Target, tc.old, false)
 				assert.Equal(t, tc.valid, valid, msg)
 				if tc.valid {
 					assert.Empty(t, msg)

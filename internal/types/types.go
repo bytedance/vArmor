@@ -123,6 +123,13 @@ func GetEnforcerType(enforcer string) Enforcer {
 	return parsed
 }
 
+// ConflictsWithBPFExclusiveMode reports whether applying BPF would disable
+// the AppArmor profile requested by the same policy.
+func (e Enforcer) ConflictsWithBPFExclusiveMode() bool {
+	const both = AppArmor | BPF
+	return e&both == both
+}
+
 // RetainsRequiredEnforcers reports whether next keeps every enforcer in previous
 // that requires policy recreation to remove. BPF can be removed while adding another enforcer.
 func RetainsRequiredEnforcers(previous, next Enforcer) bool {

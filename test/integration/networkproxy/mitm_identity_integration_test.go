@@ -112,10 +112,10 @@ func TestMITMIdentityValidationReloadEnvoy(t *testing.T) {
 	for _, alias := range []string{"127.0.0.1/32", "API.EXAMPLE.COM"} {
 		candidate := next.DeepCopy()
 		candidate.Spec.Policy.NetworkProxyConfig.MITM.Domains = append(candidate.Spec.Policy.NetworkProxyConfig.MITM.Domains, alias)
-		valid, msg := policy.ValidateAddPolicy(candidate, true)
+		valid, msg := policy.ValidateAddPolicy(candidate, true, nil, false)
 		require.False(t, valid)
 		require.Contains(t, msg, "duplicates the identity")
-		valid, msg = policy.ValidateUpdatePolicy(candidate, "NetworkProxy", current.Spec.Target, current.Spec.Policy.NetworkProxyConfig)
+		valid, msg = policy.ValidateUpdatePolicy(candidate, "NetworkProxy", current.Spec.Target, current.Spec.Policy.NetworkProxyConfig, false)
 		require.False(t, valid)
 		require.Contains(t, msg, "duplicates the identity")
 		l, c, err := generate(candidate, 2)
@@ -129,7 +129,7 @@ func TestMITMIdentityValidationReloadEnvoy(t *testing.T) {
 	}
 	// The corrected update retains a supported /32 entry and the exact same deny.
 	next.Spec.Policy.NetworkProxyConfig.MITM.Domains = []string{"api.example.com", "127.0.0.1/32"}
-	valid, msg := policy.ValidateUpdatePolicy(next, "NetworkProxy", current.Spec.Target, current.Spec.Policy.NetworkProxyConfig)
+	valid, msg := policy.ValidateUpdatePolicy(next, "NetworkProxy", current.Spec.Target, current.Spec.Policy.NetworkProxyConfig, false)
 	require.True(t, valid, msg)
 	lds, cds, err = generate(next, 2)
 	require.NoError(t, err)

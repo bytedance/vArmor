@@ -148,6 +148,10 @@ You can use this option to disable the default AppArmor profile if a policy with
 --set bpfExclusiveMode.enabled=true
 ```
 
+Before enabling this option, check VarmorPolicy and VarmorClusterPolicy objects for combinations of BPF and AppArmor, including combinations with other enforcers. In exclusive mode, admission rejects these combinations on create and update. The controller reports `Forbidden` for existing conflicts. The workload webhook skips conflicting policies and can apply another matching policy. Remove BPF from the policy or recreate it without AppArmor before switching modes.
+
+On Kubernetes 1.30 and later, both the controller and webhook set the container's AppArmor profile to `Unconfined` and remove any conflicting legacy Kubernetes AppArmor annotation. They preserve a matching `unconfined` annotation. This override applies only to target containers receiving BPF protection. It does not restore earlier profiles when protection is removed.
+
 #### Unload All AppArmor Profiles
 All AppArmor profiles managed by vArmor will not be unloaded when the Agent exits or vArmor is uninstalled.
 You can use the following option to change this behavior. Default: disabled.

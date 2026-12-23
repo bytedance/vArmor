@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-openapi/jsonpointer"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -76,6 +77,13 @@ func (ws *WebhookServer) matchAndPatch(request *admissionv1.AdmissionRequest, ke
 	}
 
 	if request.Kind.Kind != target.Kind {
+		return nil
+	}
+
+	// The informer can observe a policy that predates exclusive mode or
+	// bypassed admission. Do not inject profiles the controller rejects.
+	if ws.bpfExclusiveMode && varmortypes.GetEnforcerType(entry.Enforcer).ConflictsWithBPFExclusiveMode() {
+		logger.V(2).Info("skipping conflicting enforcers in BPF exclusive mode", "policy", key)
 		return nil
 	}
 
@@ -312,7 +320,7 @@ func buildPodTemplatePatch(ref workload.PodTemplateRef, skipProxySidecar bool, e
 		if (e & varmortypes.BPF) != 0 {
 			key := fmt.Sprintf("container.bpf.security.beta.varmor.org/%s", container.Name)
 			if value, ok := tpl.Annotations[key]; !ok || value != "unconfined" {
-				jsonPatch += buildBpfPatch(appArmorGA, templatePath, bpfExclusiveMode, profileName, container, index)
+				jsonPatch += buildBpfPatch(appArmorGA, templatePath, tpl.Annotations, bpfExclusiveMode, profileName, container, index)
 				if bpfExclusiveMode && appArmorGA && container.SecurityContext == nil {
 					// Sync the in-memory copy with the add above so AppArmor
 					// and Seccomp skip their own add; a duplicate add replaces
@@ -365,6 +373,7 @@ func skipSeccompInjection(tpl *corev1.PodTemplateSpec, container corev1.Containe
 func buildBpfPatch(
 	appArmorGA bool,
 	templatePath string,
+	annotations map[string]string,
 	bpfExclusiveMode bool,
 	profileName string,
 	container corev1.Container,
@@ -378,6 +387,13 @@ func buildBpfPatch(
 		if !appArmorGA {
 			jsonPatch += fmt.Sprintf(`{"op": "replace", "path": "%s/metadata/annotations/container.apparmor.security.beta.kubernetes.io~1%s", "value": "unconfined"},`, templatePath, container.Name)
 		} else {
+			// Match applyBPFExclusive. Kubernetes rejects a legacy annotation
+			// that conflicts with the GA field, but accepts a matching one.
+			legacy := "container.apparmor.security.beta.kubernetes.io/" + container.Name
+			if value, exists := annotations[legacy]; exists && value != "unconfined" {
+				path := templatePath + "/metadata/annotations/" + jsonpointer.Escape(legacy)
+				jsonPatch += fmt.Sprintf(`{"op": "remove", "path": %s},`, jsonString(path))
+			}
 			if container.SecurityContext == nil {
 				jsonPatch += fmt.Sprintf(`{"op": "add", "path": "%s/spec/containers/%d/securityContext", "value": {}},`, templatePath, index)
 			}

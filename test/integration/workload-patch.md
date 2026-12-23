@@ -23,4 +23,6 @@ for resource in deployments.apps statefulsets.apps daemonsets.apps pods; do
 done
 ```
 
+The BPF exclusive mode test applies the webhook patch to Pods with legacy AppArmor annotations and submits them for server-side dry runs. Restoring either conflicting annotation must cause validation to fail. A matching `unconfined` annotation must remain valid.
+
 These checks cover stored templates and admission. Verify Pod replacement, enforcement and application certificate trust separately on a cluster with worker nodes.

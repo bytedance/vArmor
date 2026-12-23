@@ -219,7 +219,7 @@ func (c *PolicyController) handleAddVarmorPolicy(vp *varmor.VarmorPolicy, profil
 
 	logger.Info("VarmorPolicy created", "namespace", vp.Namespace, "name", vp.Name, "labels", vp.Labels, "target", vp.Spec.Target)
 
-	if valid, message := ValidateAddPolicy(vp, c.enableBehaviorModeling, c.workloadRegistry); !valid {
+	if valid, message := ValidateAddPolicy(vp, c.enableBehaviorModeling, c.workloadRegistry, c.bpfExclusiveMode); !valid {
 		logger.Info("update the policy status with forbidden info", "message", message)
 		err := statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, vp, "", false, varmor.VarmorPolicyError, varmor.VarmorPolicyCreated, apicorev1.ConditionFalse, "Forbidden", message)
 		if err != nil {
@@ -331,7 +331,7 @@ func (c *PolicyController) handleUpdateVarmorPolicy(newVp *varmor.VarmorPolicy, 
 
 	logger.Info("VarmorPolicy updated", "namespace", newVp.Namespace, "name", newVp.Name, "labels", newVp.Labels, "target", newVp.Spec.Target)
 
-	if valid, message := ValidateUpdatePolicy(newVp, oldAp.Spec.Profile.Enforcer, oldAp.Spec.Target, nil); !valid {
+	if valid, message := ValidateUpdatePolicy(newVp, oldAp.Spec.Profile.Enforcer, oldAp.Spec.Target, nil, c.bpfExclusiveMode); !valid {
 		logger.Info("update the policy status with forbidden info", "message", message)
 		err := statuscommon.UpdateVarmorPolicyStatus(c.varmorInterface, newVp, "", false, varmor.VarmorPolicyError, varmor.VarmorPolicyUpdated, apicorev1.ConditionFalse, "Forbidden", message)
 		if err != nil {
