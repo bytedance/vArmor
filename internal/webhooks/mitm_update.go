@@ -24,7 +24,6 @@ import (
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	"github.com/bytedance/vArmor/internal/config"
 	"github.com/bytedance/vArmor/internal/policy"
-	"github.com/bytedance/vArmor/pkg/workload"
 )
 
 const (
@@ -42,7 +41,7 @@ func proxyMITMEnabled(cfg *varmor.NetworkProxyConfig) bool {
 
 // Plan the proxy and application trust changes together. A CA mount must
 // never be emitted independently of the volume that backs it.
-func buildNetworkProxyTemplatePatch(ref workload.PodTemplateRef, target varmor.Target, cfg *varmor.NetworkProxyConfig,
+func buildNetworkProxyTemplatePatch(ref mutationTemplate, target varmor.Target, cfg *varmor.NetworkProxyConfig,
 	profile string, id policy.AuditPolicyIdentity) string {
 	tpl := ref.Template
 	spec := &tpl.Spec
@@ -77,7 +76,7 @@ func buildNetworkProxyTemplatePatch(ref workload.PodTemplateRef, target varmor.T
 	return patch.String()
 }
 
-func buildMITMTargetsPatch(ref workload.PodTemplateRef, target varmor.Target) string {
+func buildMITMTargetsPatch(ref mutationTemplate, target varmor.Target) string {
 	var patch strings.Builder
 	for i, c := range ref.Template.Spec.Containers {
 		if c.Name == sidecarName || c.Name == initName || len(target.Containers) != 0 && !slices.Contains(target.Containers, c.Name) {
@@ -150,7 +149,7 @@ func removeMITMTrust(patch *strings.Builder, path string, c *corev1.Container, m
 
 // Modify individual list entries so other webhooks' fields and fields
 // unknown to this Kubernetes client survive the round trip.
-func buildNetworkProxyUpdatePatch(ref workload.PodTemplateRef, cfg *varmor.NetworkProxyConfig, profile string, target varmor.Target) string {
+func buildNetworkProxyUpdatePatch(ref mutationTemplate, cfg *varmor.NetworkProxyConfig, profile string, target varmor.Target) string {
 	spec := &ref.Template.Spec
 	enabled := proxyMITMEnabled(cfg)
 	sidecar := slices.IndexFunc(spec.Containers, func(c corev1.Container) bool { return c.Name == sidecarName })
@@ -226,22 +225,31 @@ func buildNetworkProxyUpdatePatch(ref workload.PodTemplateRef, cfg *varmor.Netwo
 		}
 	}
 	if enabled != (tlsMount >= 0) {
-		patch.WriteString(proxyResourcePatch(proxyPath, proxy.Resources, cfg, enabled))
+		patch.WriteString(proxyResourcePatch(proxyPath, ref.raw, proxy.Resources, cfg, enabled))
 	}
 	return patch.String()
 }
 
 // Switch tiers only for managed request/limit pairs. Keep manual tuning and
 // extra resources (e.g. ephemeral storage) untouched.
-func proxyResourcePatch(path string, current corev1.ResourceRequirements, cfg *varmor.NetworkProxyConfig, enabled bool) string {
+func proxyResourcePatch(path string, template map[string]any, current corev1.ResourceRequirements, cfg *varmor.NetworkProxyConfig, enabled bool) string {
 	var override *varmor.ProxyResourceOverride
 	if cfg != nil {
 		override = cfg.Resources
 	}
+	// Pod-level requests bound the sum of container requests. Preserve
+	// each budgeted pair to avoid exceeding the shared budget.
+	spec, _ := template["spec"].(map[string]any)
+	resources, _ := spec["resources"].(map[string]any)
+	requests, _ := resources["requests"].(map[string]any)
+	limits, _ := resources["limits"].(map[string]any)
 	old := policy.ResolveProxyResources(nil, !enabled)
 	want := policy.ResolveProxyResources(override, enabled)
 	var patch strings.Builder
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		if requests[string(name)] != nil || limits[string(name)] != nil {
+			continue
+		}
 		req, hasRequest := current.Requests[name]
 		limit, hasLimit := current.Limits[name]
 		if !hasRequest || !hasLimit {

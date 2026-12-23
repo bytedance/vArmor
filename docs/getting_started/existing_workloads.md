@@ -47,6 +47,7 @@ On CREATE and UPDATE of these three workloads, the webhook applies AppArmor, BPF
 When a matching workload is created or updated, the webhook uses its current policy cache. Even an update to top-level metadata alone can change the Pod template and trigger a rollout. Editing the policy alone does not trigger this update.
 
 - Enabling MITM adds the TLS volume and mount for the proxy and a separate public CA bundle for targeted applications. The webhook preserves existing trust variables, including `valueFrom`, and skips applications already using the CA mount path for another volume. Verify application trust in both creation orders.
+- When switching modes on an existing proxy, the webhook preserves the proxy’s CPU or memory settings if the Pod sets a request or limit for that resource. Check that the budget is sufficient for MITM.
 - Disabling MITM keeps the proxy. The webhook removes its MITM volumes and mounts and removes trust variables on mounted applications only if they still point directly to the injected CA file. Identical pre-existing values cannot be distinguished.
 - Set `pod.networkproxy.security.beta.varmor.org: unconfined` on the Pod template to skip NetworkProxy mutation. This leaves any previously injected configuration in place. If reserved names or volume references conflict, the webhook skips the proxy change. Resolve the conflict and verify the stored template.
 

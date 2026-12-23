@@ -35,7 +35,7 @@ import (
 func mutateProxy(t *testing.T, d *appsv1.Deployment, cfg *varmor.NetworkProxyConfig, targets ...string) *appsv1.Deployment {
 	t.Helper()
 	target := varmor.Target{Kind: "Deployment", Containers: targets}
-	patch, err := buildNativePatch(d, true, "NetworkProxy", varmor.EnhanceProtectMode, target, cfg, "profile", policy.AuditPolicyIdentity{}, false, true)
+	patch, err := buildNativePatch(d, nil, "NetworkProxy", varmor.EnhanceProtectMode, target, cfg, "profile", policy.AuditPolicyIdentity{}, false, true)
 	require.NoError(t, err)
 	if patch == "" {
 		return d.DeepCopy()
@@ -215,7 +215,7 @@ func TestNetworkProxyMITM_StatefulSetClaim(t *testing.T) {
 		app.VolumeMounts = []corev1.VolumeMount{{Name: caVolumeName, MountPath: config.MITMCABundleMountDir, ReadOnly: true}}
 		app.Env = []corev1.EnvVar{{Name: "SSL_CERT_FILE", Value: config.MITMCABundlePath}}
 		for _, cfg := range []*varmor.NetworkProxyConfig{nil, mitmConfig()} {
-			patch, err := buildNativePatch(sts, true, "NetworkProxy", varmor.EnhanceProtectMode, varmor.Target{Kind: "StatefulSet"}, cfg, "profile", policy.AuditPolicyIdentity{}, false, true)
+			patch, err := buildNativePatch(sts, nil, "NetworkProxy", varmor.EnhanceProtectMode, varmor.Target{Kind: "StatefulSet"}, cfg, "profile", policy.AuditPolicyIdentity{}, false, true)
 			require.NoError(t, err)
 			if cfg == nil && len(sts.Spec.Template.Spec.Containers) == 1 {
 				// A fresh plain proxy does not need the CA volume.
@@ -241,6 +241,20 @@ func TestNetworkProxyMITM_RequiresManagedProxy(t *testing.T) {
 				require.Equal(t, d, mutateProxy(t, d, mitmConfig()))
 				require.Equal(t, d, mutateProxy(t, d, nil))
 			}
+		})
+	}
+}
+
+func TestNetworkProxyMITM_PodBudget(t *testing.T) {
+	for _, field := range []string{"requests", "limits"} {
+		t.Run(field, func(t *testing.T) {
+			raw := map[string]any{"spec": map[string]any{"resources": map[string]any{
+				field: map[string]any{"memory": "256Mi"},
+			}}}
+			patch := proxyResourcePatch("/proxy", raw, policy.DefaultProxyResources(false), mitmConfig(), true)
+			require.NotContains(t, patch, "/memory")
+			require.Contains(t, patch, "/requests/cpu")
+			require.Contains(t, patch, "/limits/cpu")
 		})
 	}
 }

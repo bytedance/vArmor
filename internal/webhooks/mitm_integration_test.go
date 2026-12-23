@@ -106,6 +106,19 @@ func TestNetworkProxyMITM_APIServer(t *testing.T) {
 			_, err = api.Create(ctx, obj, metav1.CreateOptions{})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, api.Delete(ctx, "demo", metav1.DeleteOptions{})) })
+			// A Pod-level CPU budget can fit the original proxy but not the
+			// default MITM tier. A policy change must not break admission.
+			enabled.Store(true)
+			budget := []byte(`{"spec":{"template":{"spec":{"resources":{"limits":{"cpu":"750m"}}}}}}`)
+			bounded, err := api.Patch(ctx, "demo", types.MergePatchType, budget, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+			require.NoError(t, err)
+			limited := checkAdmissionTemplate(t, bounded, true)
+			require.Equal(t, "500m", limited.Spec.Containers[1].Resources.Limits.Cpu().String())
+			require.Equal(t, "512Mi", limited.Spec.Containers[1].Resources.Limits.Memory().String())
+			cpu, found, err := unstructured.NestedString(bounded.Object, "spec", "template", "spec", "resources", "limits", "cpu")
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, "750m", cpu)
 			for i, on := range []bool{true, true, false, false} {
 				enabled.Store(on)
 				patch := fmt.Sprintf(`{"metadata":{"annotations":{"test-step":"%d"}}}`, i)

@@ -47,6 +47,7 @@ Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态
 创建或更新匹配的工作负载时，Webhook 按当前缓存的策略处理。即使只修改顶层 metadata，也可能改变 Pod 模板并触发滚动更新。单独编辑策略不会触发这次更新。
 
 - 开启 MITM 时，Webhook 为代理添加 TLS 卷和挂载，为目标业务容器单独挂载公开的 CA 证书包。Webhook 保留已有的证书信任变量，包括 `valueFrom`。如果其他卷已占用 CA 挂载路径，则跳过该容器的 CA 注入。请分别验证两种创建顺序下的应用证书信任。
+- 已有代理切换模式时，如果 Pod 级别设置了 CPU 或内存的请求量或上限，Webhook 会保留代理对应资源的原配置。请确认资源预算足以运行 MITM。
 - 关闭 MITM 时，Webhook 保留代理，移除 MITM 专用卷和挂载。对于挂载了 CA 的业务容器，只删除仍直接指向注入文件的证书信任变量。业务预先配置的相同值无法区分，也会被删除。
 - 在 Pod 模板上设置 `pod.networkproxy.security.beta.varmor.org: unconfined` 可跳过 NetworkProxy 变更，已注入的配置会保留。若保留名称或卷引用发生冲突，Webhook 会跳过代理变更。请解决冲突并检查实际保存的模板。
 
