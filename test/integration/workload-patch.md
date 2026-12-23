@@ -12,6 +12,8 @@ python3 -B -m unittest discover -s test/chart
 
 The policy test writes all three workload kinds using an unstructured client. It checks Pod CPU limits, concurrent image changes, stale resource versions, no-op writes, proxy takeover and cleanup, and deletion followed by same-name recreation. The admission test uses the real handler with a deliberately stale policy cache. An ordinary update injects Seccomp and the manager's cleanup remains effective.
 
+The MITM admission test covers Deployment, StatefulSet and DaemonSet. It checks CREATE with MITM enabled and with `unconfined`, then changes the cached policy while sending metadata-only updates to a workload with a plain proxy. It repeats each transition and submits each stored template as a server-side Pod dry run to catch dangling mounts.
+
 The chart tests require Helm and PyYAML. They check the Pod account, both RBAC bindings and the Downward API fields for generated, custom, pre-created and default accounts. They also check that both the rendered and static roles retain `update` alongside `patch`. Run `go test ./cmd/varmor -run TestManagerServiceAccountUsername` to check how the manager handles missing identity, the default account, the default namespace and an external kubeconfig.
 
 To verify a running installation, run the following checks as a user allowed to impersonate the manager. Substitute the installed account and namespace. Expect three approvals and a denial for Pods.

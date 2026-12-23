@@ -27,7 +27,7 @@
 | MITM | 卷 `varmor-network-proxy-mitm-tls`、`varmor-network-proxy-mitm-ca-bundle`，只读挂载路径 `/etc/varmor/ca-bundle` |
 | MITM 证书信任 | `SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE`、`NODE_EXTRA_CA_CERTS`、`CURL_CA_BUNDLE` |
 
-MITM 会原位覆盖已有变量，包括 `valueFrom`，统一指向 `/etc/varmor/ca-bundle/ca-certificates.crt`。请确认应用仍信任所需证书。清理时，控制器先核对代理注解、CA 卷和对应挂载，再删除仍直接指向该路径的变量。业务预先配置的相同值也会被删除。升级前请自行处理历史重复变量名。
+控制器注入 MITM 时会原位覆盖已有变量，包括 `valueFrom`，统一指向 `/etc/varmor/ca-bundle/ca-certificates.crt`。请确认应用仍信任所需证书。清理时，控制器先核对代理注解、CA 卷和对应挂载，再删除仍直接指向该路径的变量。业务预先配置的相同值也会被删除。升级前请自行处理历史重复变量名。
 
 如果其他挂载或设备会意外获得保留卷的访问权限，或清理会留下悬空引用，控制器会跳过整个工作负载并记录冲突。请解除引用并手动核对模板。异步更新失败后不会自动补做。
 
@@ -42,6 +42,12 @@ Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态
 
 创建或更新这三种工作负载时，如果策略同时使用 NetworkProxy 和 AppArmor、BPF 或 Seccomp，Webhook 只为目标业务容器应用相应的 profile。即使其他 Webhook 修改了对象，导致 API Server 在同一次 CREATE 请求中再次调用 vArmor，vArmor 也会跳过已注入的 `varmor-network-proxy` 代理容器。
 
-先创建策略时，Webhook 可能保留应用自定义的 CA 变量。请分别验证两种创建顺序下的 MITM 证书信任。Pod 和自定义资源的准入逻辑保持不变。
+### 开启和关闭 NetworkProxy MITM
+
+创建或更新匹配的工作负载时，Webhook 按当前缓存的策略处理。即使只修改顶层 metadata，也可能改变 Pod 模板并触发滚动更新。单独编辑策略不会触发这次更新。
+
+- 开启 MITM 时，Webhook 为代理添加 TLS 卷和挂载，为目标业务容器单独挂载公开的 CA 证书包。Webhook 保留已有的证书信任变量，包括 `valueFrom`。如果其他卷已占用 CA 挂载路径，则跳过该容器的 CA 注入。请分别验证两种创建顺序下的应用证书信任。
+- 关闭 MITM 时，Webhook 保留代理，移除 MITM 专用卷和挂载。对于挂载了 CA 的业务容器，只删除仍直接指向注入文件的证书信任变量。业务预先配置的相同值无法区分，也会被删除。
+- 在 Pod 模板上设置 `pod.networkproxy.security.beta.varmor.org: unconfined` 可跳过 NetworkProxy 变更，已注入的配置会保留。若保留名称或卷引用发生冲突，Webhook 会跳过代理变更。请解决冲突并检查实际保存的模板。
 
 如果工作负载使用了新字段，回退到整对象写入的旧 manager 前，可先关闭 `restartExistWorkloads.enabled`。期间遗漏的操作需要手动核对和补做。回退无法找回已经丢失的字段。

@@ -99,12 +99,28 @@ func cleanupMITMTarget(c *corev1.Container) {
 	if len(c.VolumeMounts) == prior {
 		return
 	}
-	c.Env = slices.DeleteFunc(c.Env, func(v corev1.EnvVar) bool {
-		if v.ValueFrom != nil || v.Value != varmorconfig.MITMCABundlePath {
-			return false
-		}
-		return slices.ContainsFunc(mitmCABundleEnvVars, func(want corev1.EnvVar) bool { return v.Name == want.Name })
-	})
+	c.Env = slices.DeleteFunc(c.Env, IsMITMTrustEnv)
+}
+
+// IsMITMTrustEnv identifies a trust variable still pointing at the injected CA.
+func IsMITMTrustEnv(v corev1.EnvVar) bool {
+	return v.ValueFrom == nil && v.Value == varmorconfig.MITMCABundlePath &&
+		slices.ContainsFunc(mitmCABundleEnvVars, func(want corev1.EnvVar) bool { return v.Name == want.Name })
+}
+
+// IsMITMVolume checks the Secret and its projected keys before admission
+// reuses or removes a reserved volume. The API server defaults defaultMode.
+func IsMITMVolume(v corev1.Volume, profileName string) bool {
+	if v.Secret == nil || v.Secret.SecretName != profileName {
+		return false
+	}
+	switch v.Name {
+	case proxyMITMTLSVolume.Name:
+		return slices.Equal(v.Secret.Items, proxyMITMTLSVolume.Secret.Items)
+	case proxyMITMCABundleVolume.Name:
+		return slices.Equal(v.Secret.Items, proxyMITMCABundleVolume.Secret.Items)
+	}
+	return false
 }
 
 // A volume name is shared by the whole pod. Never redirect an existing
