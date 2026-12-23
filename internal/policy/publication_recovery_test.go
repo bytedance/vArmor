@@ -27,6 +27,7 @@ import (
 
 	v "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	"github.com/bytedance/vArmor/internal/config"
+	"github.com/bytedance/vArmor/internal/policycacher"
 	"github.com/bytedance/vArmor/internal/profile"
 	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
 	"github.com/bytedance/vArmor/internal/status/common"
@@ -266,5 +267,45 @@ func TestBPFExclusive_ControllerValidation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Namespace events publish Secrets independently of policy reconciliation.
+// The live policy may have changed since the informer snapshot.
+func TestBPFExclusive_NamespacePropagation(t *testing.T) {
+	const conflict = "NetworkProxyAppArmorBPF"
+	for _, tc := range []struct {
+		name, cached, live string
+		exclusive          bool
+		writes             int32
+	}{
+		{"existing conflict", conflict, conflict, true, 0},
+		{"new conflict", "NetworkProxy", conflict, true, 0},
+		{"corrected", conflict, "NetworkProxyAppArmor", true, 1},
+		{"compatible", "NetworkProxyBPF", "NetworkProxyBPF", true, 1},
+		{"disabled", conflict, conflict, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ns, name = "new", "example"
+			kube, writes := newMITMSecretTestClient(t, ns)
+			vcp := &v.VarmorClusterPolicy{
+				ObjectMeta: meta.ObjectMeta{Name: name, UID: "owner"},
+				Spec: v.VarmorPolicySpec{
+					Target: v.Target{Kind: "Deployment", Name: "demo"},
+					Policy: v.Policy{Mode: v.AlwaysAllowMode, Enforcer: tc.live},
+				},
+			}
+			p := ProxyConfigPropagator{
+				kubeClient:       kube,
+				varmorInterface:  fake.NewSimpleClientset(vcp).CrdV1beta1(),
+				bpfExclusiveMode: tc.exclusive,
+				policyCacher: &policycacher.PolicyCacher{
+					ClusterPolicyEnforcer: map[string]string{name: tc.cached},
+					ClusterPolicyMode:     map[string]v.VarmorPolicyMode{name: v.AlwaysAllowMode},
+				},
+			}
+			p.addNamespace(&core.Namespace{ObjectMeta: meta.ObjectMeta{Name: ns}})
+			require.Equal(t, tc.writes, writes.Load())
+		})
 	}
 }

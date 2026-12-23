@@ -41,6 +41,7 @@ type ProxyConfigPropagator struct {
 	nsLister         corelister.NamespaceLister
 	nsInformerSynced cache.InformerSynced
 	policyCacher     *policycacher.PolicyCacher
+	bpfExclusiveMode bool
 	stopCh           <-chan struct{}
 	log              logr.Logger
 }
@@ -52,6 +53,7 @@ func NewProxyConfigPropagator(
 	varmorInterface varmorinterface.CrdV1beta1Interface,
 	nsInformer coreinformer.NamespaceInformer,
 	policyCacher *policycacher.PolicyCacher,
+	bpfExclusiveMode bool,
 	stopCh <-chan struct{},
 	log logr.Logger) *ProxyConfigPropagator {
 
@@ -62,6 +64,7 @@ func NewProxyConfigPropagator(
 		nsLister:         nsInformer.Lister(),
 		nsInformerSynced: nsInformer.Informer().HasSynced,
 		policyCacher:     policyCacher,
+		bpfExclusiveMode: bpfExclusiveMode,
 		stopCh:           stopCh,
 		log:              log}
 }
@@ -113,6 +116,13 @@ func (p *ProxyConfigPropagator) addNamespace(obj interface{}) {
 
 		vcp, err := p.varmorInterface.VarmorClusterPolicies().Get(context.Background(), name, metav1.GetOptions{})
 		if err != nil {
+			continue
+		}
+
+		// The snapshot selects candidates. Check the policy we actually
+		// render, which may have changed since the informer event.
+		current, message := validatePolicyEnforcer(vcp.Spec.Policy.Enforcer, p.bpfExclusiveMode)
+		if message != "" || current&varmortypes.NetworkProxy == 0 || vcp.Spec.Policy.Mode == varmor.BehaviorModelingMode {
 			continue
 		}
 

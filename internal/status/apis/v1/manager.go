@@ -53,6 +53,7 @@ type StatusManager struct {
 	varmorInterface     varmorinterface.CrdV1beta1Interface
 	UpdateDesiredNumber int32
 	desiredNumber       int32
+	bpfExclusiveMode    bool
 	// Use "namespace/VarmorPolicyName" or "VarmorClusterPolicyName" as key.
 	// One VarmorPolicy/ClusterPolicyName object corresponds to one PolicyStatus
 	policyStatuses     map[string]varmortypes.PolicyStatus
@@ -96,6 +97,7 @@ func NewStatusManager(coreInterface corev1.CoreV1Interface,
 	statusUpdateCycle time.Duration,
 	debug bool,
 	inContainer bool,
+	bpfExclusiveMode bool,
 	metricsModule *varmormetrics.MetricsModule,
 	log logr.Logger) *StatusManager {
 
@@ -118,6 +120,7 @@ func NewStatusManager(coreInterface corev1.CoreV1Interface,
 		metricsModule:      metricsModule,
 		debug:              debug,
 		inContainer:        inContainer,
+		bpfExclusiveMode:   bpfExclusiveMode,
 		log:                log,
 	}
 
@@ -444,6 +447,10 @@ func (m *StatusManager) policyStatusSnapshot(key string) (varmortypes.PolicyStat
 	return status, ok
 }
 
+func (m *StatusManager) conflictsWithBPFExclusiveMode(enforcer string) bool {
+	return m.bpfExclusiveMode && varmortypes.GetEnforcerType(enforcer).ConflictsWithBPFExclusiveMode()
+}
+
 func (m *StatusManager) applyModelingMode(statusKey string, logger logr.Logger) error {
 	namespace, vpName, err := cache.SplitMetaNamespaceKey(statusKey)
 	if err != nil {
@@ -471,7 +478,9 @@ func (m *StatusManager) applyModelingMode(statusKey string, logger logr.Logger) 
 		vPolicy = v.Spec.Policy
 	}
 
-	if vPolicy.Mode != varmor.BehaviorModelingMode {
+	// A queued completion can outlive the policy configuration that
+	// started modeling. A conflicting policy must not publish a profile.
+	if vPolicy.Mode != varmor.BehaviorModelingMode || m.conflictsWithBPFExclusiveMode(vPolicy.Enforcer) {
 		return nil
 	}
 	apName := varmorprofile.GenerateArmorProfileName(namespace, vpName, clusterScope)
@@ -655,6 +664,11 @@ func (m *StatusManager) reconcileStatus(stopCh <-chan struct{}) {
 			}
 			// The policy can be recreated between the profile write and the policy GET.
 			if owner := metav1.GetControllerOf(ap); owner != nil && owner.UID != v.(metav1.Object).GetUID() {
+				break
+			}
+			// Agent reports describe the published profile. Leave a conflicting
+			// policy's status to the controller, even before it records Forbidden.
+			if m.conflictsWithBPFExclusiveMode(vSpec.Policy.Enforcer) {
 				break
 			}
 			phase := varmor.VarmorPolicyProtecting

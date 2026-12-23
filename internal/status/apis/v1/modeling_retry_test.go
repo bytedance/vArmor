@@ -331,3 +331,49 @@ func TestRetriedReportCannotEnterAnotherModelingRound(t *testing.T) {
 		report = next
 	}
 }
+
+// A report from a previous modeling round can reach the manager after an
+// upgrade enables exclusive mode. It must not publish a rejected policy.
+func TestBPFExclusive_ModelingCompletion(t *testing.T) {
+	for _, kind := range []string{"VarmorPolicy", "VarmorClusterPolicy"} {
+		for _, tc := range []struct {
+			name, enforcer     string
+			exclusive, publish bool
+		}{
+			{"conflict", "AppArmorBPF", true, false},
+			{"compatible", "BPFSeccomp", true, true},
+			{"disabled", "AppArmorBPF", false, true},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				const name = "example"
+				ns, key := "default", "default/"+name
+				spec := v.VarmorPolicySpec{
+					Target: v.Target{Kind: "Deployment", Name: "demo"},
+					Policy: v.Policy{Mode: v.BehaviorModelingMode, Enforcer: tc.enforcer, ModelingOptions: &v.ModelingOptions{Duration: 5}},
+				}
+				var policy runtime.Object = &v.VarmorPolicy{ObjectMeta: meta.ObjectMeta{Name: name, Namespace: ns}, Spec: spec}
+				cluster := kind == "VarmorClusterPolicy"
+				if cluster {
+					ns, key = cfg.Namespace, name
+					policy = &v.VarmorClusterPolicy{ObjectMeta: meta.ObjectMeta{Name: name}, Spec: spec}
+				}
+				ap := &v.ArmorProfile{ObjectMeta: meta.ObjectMeta{Name: profile.GenerateArmorProfileName(ns, name, cluster), Namespace: ns}}
+				ap.Spec.BehaviorModeling.Enable = true
+				ap.Spec.Profile.Mode = v.ProfileModeComplain
+				ap.Spec.Profile.Enforcer = tc.enforcer
+				m := newPeriodicStatusTestManager(1, 0)
+				m.varmorInterface = fake.NewSimpleClientset(policy, ap).CrdV1beta1()
+				m.bpfExclusiveMode = tc.exclusive
+				require.NoError(t, m.applyModelingMode(key, logr.Discard()))
+				got, err := m.varmorInterface.ArmorProfiles(ns).Get(t.Context(), ap.Name, meta.GetOptions{})
+				require.NoError(t, err)
+				if tc.publish {
+					require.False(t, got.Spec.BehaviorModeling.Enable)
+					require.Equal(t, v.ProfileModeEnforce, got.Spec.Profile.Mode)
+				} else {
+					require.Equal(t, ap.Spec, got.Spec)
+				}
+			})
+		}
+	}
+}
