@@ -15,15 +15,19 @@
 package webhookconfig
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/google/cel-go/cel"
 	"gopkg.in/yaml.v3"
 	admissionregistrationapi "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/klog/v2"
 
 	"github.com/bytedance/vArmor/internal/config"
 	"github.com/bytedance/vArmor/internal/utils"
@@ -44,38 +48,38 @@ type admissionSettings struct {
 // withOverride merges the override field by field. Nil scalars keep the base;
 // a non-nil MatchConditions slice replaces it, even when explicitly empty.
 func (s admissionSettings) withOverride(c workload.WorkloadAdapterConfig) admissionSettings {
-	out := s
 	if c.FailurePolicy != nil {
-		out.failurePolicy = *c.FailurePolicy
+		s.failurePolicy = *c.FailurePolicy
 	}
 	if c.TimeoutSeconds != nil {
-		out.timeoutSeconds = *c.TimeoutSeconds
+		s.timeoutSeconds = *c.TimeoutSeconds
 	}
 	if c.MatchConditions != nil {
-		out.matchConditions = c.MatchConditions
+		s.matchConditions = c.MatchConditions
 	}
-	return out
+	return s
 }
 
-// defaultAdmissionSettings returns the historical fail-open defaults for
-// both built-in and custom entries: Ignore and the global --webhookTimeout.
-func defaultAdmissionSettings(globalTimeout int32) admissionSettings {
-	return admissionSettings{
-		failurePolicy:  admissionregistrationapi.Ignore,
-		timeoutSeconds: globalTimeout,
-	}
+type webhookCandidate struct {
+	configKey string
+	name      string
+	disabled  bool
+	settings  admissionSettings
 }
 
-func customAdmissionSettings(opts workload.WebhookOptions, globalTimeout int32) admissionSettings {
-	settings := defaultAdmissionSettings(globalTimeout)
-	if opts.FailurePolicy != "" {
-		settings.failurePolicy = opts.FailurePolicy
+func (wrc *Register) resolveWebhook(configKey, name string, defaults workload.WebhookOptions) webhookCandidate {
+	settings := admissionSettings{
+		failurePolicy:   cmp.Or(defaults.FailurePolicy, admissionregistrationapi.Ignore),
+		timeoutSeconds:  cmp.Or(defaults.TimeoutSeconds, wrc.timeoutSeconds),
+		matchConditions: defaults.MatchConditions,
 	}
-	if opts.TimeoutSeconds != 0 {
-		settings.timeoutSeconds = opts.TimeoutSeconds
+	override := wrc.adapterConfig[configKey]
+	return webhookCandidate{
+		configKey: configKey,
+		name:      name,
+		disabled:  override.Enabled != nil && !*override.Enabled,
+		settings:  settings.withOverride(override),
 	}
-	settings.matchConditions = opts.MatchConditions
-	return settings
 }
 
 // ParseWorkloadAdapterConfig decodes YAML or JSON overrides and rejects
@@ -93,66 +97,51 @@ func ParseWorkloadAdapterConfig(raw string) (map[string]workload.WorkloadAdapter
 	return cfg, nil
 }
 
-// validateWorkloadAdapterConfig checks built-in and custom group/resource keys,
-// API-server bounds on failurePolicy and timeoutSeconds, and MatchCondition
-// structure without compiling CEL. The version gate runs on resolved entries.
-func validateWorkloadAdapterConfig(
-	cfg map[string]workload.WorkloadAdapterConfig,
-	knownKeys map[string]struct{},
-) error {
-	keys := slices.Sorted(maps.Keys(cfg))
-
-	for _, key := range keys {
-		c := cfg[key]
-		if _, ok := knownKeys[key]; !ok {
-			return fmt.Errorf("--workloadAdapterConfig has unknown key %q; valid keys: %s",
-				key, strings.Join(slices.Sorted(maps.Keys(knownKeys)), ", "))
+func (s admissionSettings) validate(matchConditionsSupported bool, parser func() (*cel.Env, error)) error {
+	switch s.failurePolicy {
+	case admissionregistrationapi.Ignore, admissionregistrationapi.Fail:
+	default:
+		return fmt.Errorf("failurePolicy must be %q or %q, got %q", admissionregistrationapi.Ignore, admissionregistrationapi.Fail, s.failurePolicy)
+	}
+	if s.timeoutSeconds < 1 || s.timeoutSeconds > 30 {
+		return fmt.Errorf("timeoutSeconds must be between 1 and 30, got %d", s.timeoutSeconds)
+	}
+	if len(s.matchConditions) == 0 {
+		return nil
+	}
+	if !matchConditionsSupported {
+		return fmt.Errorf("matchConditions requires Kubernetes 1.30 or later")
+	}
+	if len(s.matchConditions) > maxMatchConditions {
+		return fmt.Errorf("matchConditions may contain at most %d entries, got %d", maxMatchConditions, len(s.matchConditions))
+	}
+	env, err := parser()
+	if err != nil {
+		return fmt.Errorf("initialize CEL parser: %w", err)
+	}
+	names := make(map[string]struct{}, len(s.matchConditions))
+	for i, condition := range s.matchConditions {
+		if errs := validation.IsQualifiedName(condition.Name); len(errs) > 0 {
+			return fmt.Errorf("matchConditions[%d].name %q is invalid: %s", i, condition.Name, strings.Join(errs, "; "))
 		}
-
-		if c.FailurePolicy != nil {
-			switch *c.FailurePolicy {
-			case admissionregistrationapi.Ignore, admissionregistrationapi.Fail:
-			default:
-				return fmt.Errorf("--workloadAdapterConfig[%s].failurePolicy must be %q or %q, got %q",
-					key, admissionregistrationapi.Ignore, admissionregistrationapi.Fail, *c.FailurePolicy)
-			}
+		if _, dup := names[condition.Name]; dup {
+			return fmt.Errorf("matchConditions has duplicate name %q; names must be unique within a webhook", condition.Name)
 		}
-
-		if c.TimeoutSeconds != nil {
-			timeout := *c.TimeoutSeconds
-			if timeout < 1 || timeout > 30 {
-				return fmt.Errorf("--workloadAdapterConfig[%s].timeoutSeconds must be between 1 and 30, got %d", key, timeout)
-			}
+		names[condition.Name] = struct{}{}
+		expression := strings.TrimSpace(condition.Expression)
+		if expression == "" {
+			return fmt.Errorf("matchConditions[%d].expression must not be empty", i)
 		}
-
-		if len(c.MatchConditions) > maxMatchConditions {
-			return fmt.Errorf("--workloadAdapterConfig[%s].matchConditions may contain at most %d entries, got %d", key, maxMatchConditions, len(c.MatchConditions))
-		}
-		if len(c.MatchConditions) > 0 {
-			names := make(map[string]struct{}, len(c.MatchConditions))
-			for i, condition := range c.MatchConditions {
-				if strings.TrimSpace(condition.Name) == "" {
-					return fmt.Errorf("--workloadAdapterConfig[%s].matchConditions[%d].name must not be empty", key, i)
-				}
-				if errs := validation.IsQualifiedName(condition.Name); len(errs) > 0 {
-					return fmt.Errorf("--workloadAdapterConfig[%s].matchConditions[%d].name %q is invalid: %s", key, i, condition.Name, strings.Join(errs, "; "))
-				}
-				if strings.TrimSpace(condition.Expression) == "" {
-					return fmt.Errorf("--workloadAdapterConfig[%s].matchConditions[%d].expression must not be empty", key, i)
-				}
-				if _, dup := names[condition.Name]; dup {
-					return fmt.Errorf("--workloadAdapterConfig[%s].matchConditions has duplicate name %q; names must be unique within a webhook", key, condition.Name)
-				}
-				names[condition.Name] = struct{}{}
-			}
+		_, issues := env.Parse(expression)
+		if err := issues.Err(); err != nil {
+			return fmt.Errorf("matchConditions[%q].expression: %w", condition.Name, err)
 		}
 	}
 	return nil
 }
 
-// validateAdapterConfig checks overrides and Kubernetes support for match
-// conditions. The API server compiles CEL, so Create can still fail after
-// deletion.
+// validateAdapterConfig checks resolved settings before deletion. Bad settings
+// on disabled entries are reported so they can be fixed before re-enabling.
 func (wrc *Register) validateAdapterConfig() error {
 	matchConditionsSupported, err := utils.IsMatchConditionsSupported(config.ServerVersion)
 	if err != nil {
@@ -160,25 +149,36 @@ func (wrc *Register) validateAdapterConfig() error {
 	}
 
 	specs := builtinWebhookSpecs()
-	knownKeys := make(map[string]struct{}, len(specs))
+	entries := wrc.adapterWebhookEntries()
+	candidates := make([]webhookCandidate, 0, len(specs)+len(entries))
+	knownKeys := make(map[string]struct{}, len(specs)+len(entries))
 	for _, spec := range specs {
+		candidates = append(candidates, wrc.resolveWebhook(spec.configKey, spec.name, workload.WebhookOptions{}))
 		knownKeys[spec.configKey] = struct{}{}
 	}
-	for _, entry := range wrc.adapterWebhookEntries() {
+	for _, entry := range entries {
+		candidates = append(candidates, wrc.resolveCustomWebhook(entry))
 		knownKeys[entry.configKey] = struct{}{}
 	}
 
-	if err := validateWorkloadAdapterConfig(wrc.adapterConfig, knownKeys); err != nil {
-		return err
+	for _, key := range slices.Sorted(maps.Keys(wrc.adapterConfig)) {
+		if _, ok := knownKeys[key]; !ok {
+			return fmt.Errorf("--workloadAdapterConfig has unknown key %q; valid keys: %s",
+				key, strings.Join(slices.Sorted(maps.Keys(knownKeys)), ", "))
+		}
 	}
-	if !matchConditionsSupported {
-		// Empty client config is enough: only the admission fields are read.
-		cfg := wrc.generateMutatingWebhookConfig(
-			"", admissionregistrationapi.WebhookClientConfig{}, admissionregistrationapi.IfNeededReinvocationPolicy)
-		for _, webhook := range cfg.Webhooks {
-			if len(webhook.MatchConditions) > 0 {
-				return fmt.Errorf("webhook entry %q carries matchConditions, which requires Kubernetes 1.30 or later", webhook.Name)
+
+	parser := sync.OnceValues(func() (*cel.Env, error) {
+		// Accept optional syntax and leave type checking to the target API server.
+		return cel.NewEnv(cel.OptionalTypes())
+	})
+	for _, candidate := range candidates {
+		if err := candidate.settings.validate(matchConditionsSupported, parser); err != nil {
+			err = fmt.Errorf("--workloadAdapterConfig[%s], webhook entry %q %w", candidate.configKey, candidate.name, err)
+			if !candidate.disabled {
+				return err
 			}
+			klog.Warningf("Disabled webhook has invalid settings; fix them before enabling: %v", err)
 		}
 	}
 	return nil
@@ -211,6 +211,11 @@ type adapterWebhookEntry struct {
 	configKey string
 	truncated bool
 	adapters  []workload.Adapter
+}
+
+func (wrc *Register) resolveCustomWebhook(entry adapterWebhookEntry) webhookCandidate {
+	// The registry requires all versions to agree on shared defaults.
+	return wrc.resolveWebhook(entry.configKey, entry.name, entry.adapters[0].DefaultWebhookOptions())
 }
 
 // adapterWebhookEntries groups served versions by webhook name.
@@ -265,12 +270,10 @@ func (wrc *Register) customAdapterWebhooks(
 				"adapter", representative.Name(), "entryName", name)
 		}
 
-		override := wrc.adapterConfig[entry.configKey]
-		if override.Enabled != nil && !*override.Enabled {
+		candidate := wrc.resolveCustomWebhook(entry)
+		if candidate.disabled {
 			continue
 		}
-		// The registry requires all versions to agree on shared defaults.
-		settings := customAdmissionSettings(representative.DefaultWebhookOptions(), wrc.timeoutSeconds).withOverride(override)
 
 		rules := make([]admissionregistrationapi.RuleWithOperations, 0, len(adapters))
 		for _, a := range adapters {
@@ -280,8 +283,8 @@ func (wrc *Register) customAdapterWebhooks(
 			})
 		}
 
-		failurePolicy := settings.failurePolicy
-		timeoutSeconds := settings.timeoutSeconds
+		failurePolicy := candidate.settings.failurePolicy
+		timeoutSeconds := candidate.settings.timeoutSeconds
 		webhooks = append(webhooks, admissionregistrationapi.MutatingWebhook{
 			Name:                    name,
 			ClientConfig:            clientConfig,
@@ -292,7 +295,7 @@ func (wrc *Register) customAdapterWebhooks(
 			TimeoutSeconds:          &timeoutSeconds,
 			AdmissionReviewVersions: []string{"v1"},
 			ReinvocationPolicy:      &reinvocationPolicy,
-			MatchConditions:         settings.matchConditions,
+			MatchConditions:         candidate.settings.matchConditions,
 		})
 	}
 

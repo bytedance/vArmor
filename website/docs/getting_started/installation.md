@@ -122,6 +122,8 @@ vArmor will only enable sandbox protection for workloads that contain a specific
 #### Configure Mutating Webhook Entries
 The manager renders the shared entry for Deployment, StatefulSet, and DaemonSet (`apps`), the built-in `pod` entry, and any registered custom adapter entries. Use `manager.workloadAdapterConfig` to override `failurePolicy`, `timeoutSeconds`, or Kubernetes 1.30+ `matchConditions`, or set `enabled: false` to omit an entry when the manager rebuilds the `MutatingWebhookConfiguration`.
 
+The manager checks the structure and CEL syntax of `matchConditions` before replacing the webhook configurations. Kubernetes can still reject an expression, for example if it uses an unknown field or returns a non-boolean value. If that happens after deletion, vArmor's workload mutation and policy validation webhooks can remain unavailable until registration succeeds. Before rollout, test the proposed `MutatingWebhookConfiguration` with a server-side dry run on the target cluster.
+
 For example, disable direct Pod CREATE admission while retaining workload-template mutation:
 
 ```bash

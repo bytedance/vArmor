@@ -122,6 +122,8 @@ vArmor 只会对包含此 label 的 Workloads 开启沙箱防护。你可以使�
 #### 配置变更 Webhook 条目
 Manager 会渲染 Deployment、StatefulSet 和 DaemonSet 共用的 `apps` 条目、内置的 `pod` 条目，以及已注册的自定义 adapter 条目。你可以通过 `manager.workloadAdapterConfig` 覆盖 `failurePolicy`、`timeoutSeconds` 或 Kubernetes 1.30+ 的 `matchConditions`；也可以设置 `enabled: false`，在 manager 重建 `MutatingWebhookConfiguration` 时省略对应条目。
 
+Manager 会在替换 Webhook 配置前检查 `matchConditions` 的结构和 CEL 语法。Kubernetes 仍可能拒绝表达式，例如表达式引用了未知字段或返回非布尔值。如果旧配置已删除，vArmor 的工作负载变更和策略校验 Webhook 可能持续不可用，直到注册成功。上线前，请在目标集群上对拟创建的 `MutatingWebhookConfiguration` 执行服务端 dry run。
+
 例如，关闭直接 Pod CREATE 准入，同时保留工作负载模板变更：
 
 ```bash
