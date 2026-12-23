@@ -15,6 +15,7 @@
 package webhookconfig
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/version"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
 	"github.com/bytedance/vArmor/internal/config"
@@ -406,12 +408,8 @@ widgets.example.com/widgets:
 	})
 }
 
-func TestValidateWorkloadAdapterConfig(t *testing.T) {
-	known := map[string]struct{}{
-		"apps":                        {},
-		"pod":                         {},
-		"widgets.example.com/widgets": {},
-	}
+func TestValidateAdapterConfig_Options(t *testing.T) {
+	withServerVersion(t, "1", "30")
 	validCondition := []admissionregistrationapi.MatchCondition{{Name: "c", Expression: "true"}}
 	tooManyConditions := make([]admissionregistrationapi.MatchCondition, maxMatchConditions+1)
 	for i := range tooManyConditions {
@@ -473,11 +471,11 @@ func TestValidateWorkloadAdapterConfig(t *testing.T) {
 			wantErr: "between 1 and 30",
 		},
 		{
-			name: "empty condition name",
+			name: "blank condition name",
 			cfg: map[string]workload.WorkloadAdapterConfig{
 				"pod": {MatchConditions: []admissionregistrationapi.MatchCondition{{Name: " ", Expression: "true"}}},
 			},
-			wantErr: "name must not be empty",
+			wantErr: `matchConditions[0].name " " is invalid`,
 		},
 		{
 			name: "empty condition expression",
@@ -516,7 +514,8 @@ func TestValidateWorkloadAdapterConfig(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateWorkloadAdapterConfig(tt.cfg, known)
+			wrc := &Register{timeoutSeconds: 10, adapterConfig: tt.cfg}
+			err := wrc.validateAdapterConfig()
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -593,6 +592,100 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 		wrc := &Register{registry: workloadtest.NewRegistry(t, adapterWithDefaultMC), timeoutSeconds: 10}
 		require.NoError(t, wrc.validateAdapterConfig())
 	})
+}
+
+func TestValidateAdapterConfig_ParsesMatchConditions(t *testing.T) {
+	withServerVersion(t, "1", "30")
+	for _, tt := range []struct {
+		name       string
+		expression string
+		wantErr    string
+	}{
+		{
+			name:       "optional syntax",
+			expression: "object.?metadata.hasValue()",
+		},
+		{
+			name:       "syntax error",
+			expression: "request.namespace ==",
+			wantErr:    "Syntax error",
+		},
+		{
+			name:       "unknown request field left to API server",
+			expression: "request.namespce == 'test'",
+		},
+		{
+			name:       "non-boolean result left to API server",
+			expression: "request.namespace",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wrc := &Register{
+				timeoutSeconds: 10,
+				adapterConfig: map[string]workload.WorkloadAdapterConfig{
+					"pod": {MatchConditions: []admissionregistrationapi.MatchCondition{
+						{Name: "target-namespace", Expression: tt.expression},
+					}},
+				},
+			}
+			err := wrc.validateAdapterConfig()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.ErrorContains(t, err, fmt.Sprintf(`webhook entry %q matchConditions["target-namespace"].expression`, config.MutatingPodWebhookName))
+		})
+	}
+}
+
+func TestValidateAdapterConfig_ResolvedOptions(t *testing.T) {
+	withServerVersion(t, "1", "30")
+	adapter := widgetFake()
+	adapter.Options = workload.WebhookOptions{
+		MatchConditions: []admissionregistrationapi.MatchCondition{{Name: "adapter-default", Expression: "request.namespace =="}},
+	}
+	registry := workloadtest.NewRegistry(t, adapter)
+	for _, tt := range []struct {
+		name        string
+		override    workload.WorkloadAdapterConfig
+		wantErr     string
+		wantWarning string
+	}{
+		{name: "invalid adapter default", wantErr: `matchConditions["adapter-default"].expression`},
+		{name: "cleared adapter default", override: workload.WorkloadAdapterConfig{MatchConditions: []admissionregistrationapi.MatchCondition{}}},
+		{
+			name:        "disabled adapter with invalid default CEL",
+			override:    workload.WorkloadAdapterConfig{Enabled: ptr.To(false)},
+			wantWarning: `matchConditions["adapter-default"].expression`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var warnings bytes.Buffer
+			t.Cleanup(klog.CaptureState().Restore)
+			klog.LogToStderr(false)
+			klog.SetOutput(&warnings)
+
+			wrc := &Register{
+				registry:       registry,
+				timeoutSeconds: 10,
+				adapterConfig:  map[string]workload.WorkloadAdapterConfig{"widgets.example.com/widgets": tt.override},
+			}
+			err := wrc.validateAdapterConfig()
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.wantWarning != "" {
+				assert.Contains(t, warnings.String(), "Disabled webhook has invalid settings")
+				assert.Contains(t, warnings.String(), "--workloadAdapterConfig[widgets.example.com/widgets]")
+				assert.Contains(t, warnings.String(), tt.wantWarning)
+			} else {
+				assert.Empty(t, warnings.String())
+			}
+		})
+	}
 }
 
 func TestValidateAdapterConfig_AdapterNameKeyRejected(t *testing.T) {

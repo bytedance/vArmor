@@ -218,17 +218,16 @@ func (wrc *Register) generateMutatingWebhookConfig(
 	specs := builtinWebhookSpecs()
 	webhooks := make([]admissionregistrationapi.MutatingWebhook, 0, len(specs)+len(custom))
 	for _, spec := range specs {
-		override := wrc.adapterConfig[spec.configKey]
-		if override.Enabled != nil && !*override.Enabled {
+		candidate := wrc.resolveWebhook(spec.configKey, spec.name, workload.WebhookOptions{})
+		if candidate.disabled {
 			continue
 		}
-		settings := defaultAdmissionSettings(wrc.timeoutSeconds).withOverride(override)
 		webhooks = append(webhooks, generateMutatingWebhook(
-			spec.name,
+			candidate.name,
 			clientConfig,
 			spec.operations,
 			spec.rule,
-			settings,
+			candidate.settings,
 			reinvocationPolicy,
 		))
 	}
@@ -255,8 +254,6 @@ func generateMutatingWebhook(
 		MatchLabels: config.WebhookSelectorLabel,
 	}
 	sideEffect := admissionregistrationapi.SideEffectClassNoneOnDryRun
-	failurePolicy := settings.failurePolicy
-	timeoutSeconds := settings.timeoutSeconds
 
 	return admissionregistrationapi.MutatingWebhook{
 		Name:         name,
@@ -267,10 +264,10 @@ func generateMutatingWebhook(
 				Rule:       rule,
 			},
 		},
-		FailurePolicy:           &failurePolicy,
+		FailurePolicy:           &settings.failurePolicy,
 		ObjectSelector:          &selector,
 		SideEffects:             &sideEffect,
-		TimeoutSeconds:          &timeoutSeconds,
+		TimeoutSeconds:          &settings.timeoutSeconds,
 		AdmissionReviewVersions: []string{"v1"},
 		ReinvocationPolicy:      &reinvocationPolicy,
 		MatchConditions:         settings.matchConditions,
