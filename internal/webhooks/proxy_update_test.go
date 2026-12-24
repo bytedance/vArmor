@@ -159,6 +159,15 @@ func TestBuildNativePatch_ProxyLookalike(t *testing.T) {
 		"other mount path": func(d *appsv1.Deployment) {
 			d.Spec.Template.Spec.Containers[1].VolumeMounts[0].MountPath = "/other"
 		},
+		"unrelated command": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[1].Args = []string{"serve"}
+		},
+		"other projected files": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Volumes[0].Secret.Items = []corev1.KeyToPath{{Key: "app.yaml", Path: "app.yaml"}}
+		},
+		"subpath expression": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[1].VolumeMounts[0].SubPathExpr = "$(CONFIG)"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := mutateProxy(t, plainDeployment(), nil)
@@ -166,6 +175,9 @@ func TestBuildNativePatch_ProxyLookalike(t *testing.T) {
 			change(d)
 			checkApplication := func() {
 				t.Helper()
+				raw, err := json.Marshal(d)
+				require.NoError(t, err)
+				req.Object.Raw = raw
 				patch, err := buildNativePatch(d, req, "SeccompNetworkProxy", varmor.EnhanceProtectMode,
 					varmor.Target{Kind: "Deployment"}, nil, "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
 				require.NoError(t, err)
@@ -175,6 +187,43 @@ func TestBuildNativePatch_ProxyLookalike(t *testing.T) {
 			checkApplication()
 			delete(d.Spec.Template.Annotations, proxyMarker)
 			checkApplication()
+			d.Spec.Template.Annotations[proxyMarker] = "localhost/profile"
+			checkApplication()
+		})
+	}
+}
+
+func TestBuildNativePatch_SkipProxyWithoutTakingOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker string
+		op           admissionv1.Operation
+	}{
+		{"reinvoked create without marker", "", admissionv1.Create},
+		{"owned by another policy", "localhost/other", admissionv1.Update},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := mutateProxy(t, plainDeployment(), nil)
+			d.Spec.Template.Annotations = nil
+			if tc.marker != "" {
+				d.Spec.Template.Annotations = map[string]string{proxyMarker: tc.marker}
+				d.Spec.Template.Spec.Volumes[0].Secret.SecretName = "other"
+			}
+			req := &admissionv1.AdmissionRequest{
+				Operation: tc.op,
+				Resource:  metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+			}
+			raw, err := json.Marshal(d)
+			require.NoError(t, err)
+			req.Object.Raw = raw
+			patch, err := buildNativePatch(d, req, "SeccompNetworkProxy", varmor.EnhanceProtectMode,
+				varmor.Target{Kind: "Deployment"}, mitmConfig(), "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
+			require.NoError(t, err)
+			var got appsv1.Deployment
+			require.NoError(t, json.Unmarshal(applyNativePatch(t, d, patch), &got))
+			require.Equal(t, tc.marker, got.Spec.Template.Annotations[proxyMarker])
+			require.NotNil(t, got.Spec.Template.Spec.Containers[0].SecurityContext.SeccompProfile)
+			require.Equal(t, d.Spec.Template.Spec.Containers[1], got.Spec.Template.Spec.Containers[1])
+			require.Equal(t, d.Spec.Template.Spec.Volumes, got.Spec.Template.Spec.Volumes)
 		})
 	}
 }

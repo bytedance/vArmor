@@ -213,12 +213,15 @@ func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, en
 	hasNetworkProxy := e&varmortypes.NetworkProxy != 0
 	appsAdmission := request != nil && isAppsWorkload(request) &&
 		(request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
-	retainedProxy := hasNetworkProxy && appsAdmission &&
-		(marker == "unconfined" || !marked && request.Operation == admissionv1.Update) &&
-		proxySidecarIndex(&ref.Template.Spec, profileName) >= 0
-	restoreProxy := retainedProxy && !marked
-	managedProxy := hasNetworkProxy && strings.HasPrefix(marker, "localhost/")
-	skipProxySidecar := appsAdmission && (managedProxy || retainedProxy)
+	// A marker alone must not exempt a same-named application. A real
+	// proxy owned by another profile is still excluded from app patches.
+	owner, managed := strings.CutPrefix(marker, "localhost/")
+	if !managed {
+		owner = profileName
+	}
+	skipProxySidecar := hasNetworkProxy && appsAdmission && proxySidecarIndex(&ref.Template.Spec, owner) >= 0
+	restoreProxy := skipProxySidecar && !marked && request.Operation == admissionv1.Update
+	managedProxy := hasNetworkProxy && marker == "localhost/"+profileName
 
 	// StatefulSet claims shadow same-named template volumes when Pods are
 	// created. Never attach proxy mounts to a claim or clean up its mounts.

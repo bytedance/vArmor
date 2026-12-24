@@ -108,6 +108,24 @@ func IsMITMTrustEnv(v corev1.EnvVar) bool {
 		slices.ContainsFunc(mitmCABundleEnvVars, func(want corev1.EnvVar) bool { return v.Name == want.Name })
 }
 
+// IsProxyConfigVolume checks the Envoy configuration files independently
+// of projection order and file permissions. Projecting the entire Secret
+// is not equivalent to projecting just these files.
+func IsProxyConfigVolume(v corev1.Volume, profileName string) bool {
+	want := proxyVolume.Secret.Items
+	if v.Name != proxyVolume.Name || v.Secret == nil || v.Secret.SecretName != profileName || len(v.Secret.Items) != len(want) {
+		return false
+	}
+	for _, file := range want {
+		if !slices.ContainsFunc(v.Secret.Items, func(item corev1.KeyToPath) bool {
+			return item.Key == file.Key && item.Path == file.Path
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 // IsMITMVolume checks the Secret and its projected keys before admission
 // reuses or removes a reserved volume. The API server defaults defaultMode.
 func IsMITMVolume(v corev1.Volume, profileName string) bool {

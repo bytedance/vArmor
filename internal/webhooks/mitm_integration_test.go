@@ -152,6 +152,17 @@ func TestNetworkProxyMITM_APIServer(t *testing.T) {
 
 				enabled.Store(on)
 				if !wasEnabled && on {
+					// A partial template must not regain its marker or switch
+					// modes until the redirect init container is back.
+					incomplete := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":null}},"spec":{"initContainers":null}}}}`)
+					unclaimed, err := api.Patch(ctx, "demo", types.MergePatchType, incomplete, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+					require.NoError(t, err)
+					partial := admissionTemplate(t, unclaimed)
+					require.NotContains(t, partial.Annotations, proxyMarker)
+					require.Empty(t, partial.Spec.InitContainers)
+					require.Equal(t, paused.Spec.Containers, partial.Spec.Containers)
+					require.Equal(t, paused.Spec.Volumes, partial.Spec.Volumes)
+
 					limits := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":null}},"spec":{"resources":{"limits":{"cpu":"750m","memory":"384Mi"}}}}}}`)
 					bounded, err := api.Patch(ctx, "demo", types.MergePatchType, limits, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
 					require.NoError(t, err)

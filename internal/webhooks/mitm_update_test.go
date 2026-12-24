@@ -16,6 +16,7 @@ package webhooks
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +154,24 @@ func TestNetworkProxyMITM_RestoreConflicts(t *testing.T) {
 		},
 		"other profile": func(tpl *corev1.PodTemplateSpec) { tpl.Spec.Volumes[0].Secret.SecretName = "other" },
 		"empty marker":  func(tpl *corev1.PodTemplateSpec) { tpl.Annotations[proxyMarker] = "" },
+		"missing proxy init": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.InitContainers = []corev1.Container{{Name: "setup"}}
+		},
+		"wrong config projection": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Volumes[0].Secret.Items[0].Key = "other.yaml"
+		},
+		"whole Secret": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Volumes[0].Secret.Items = nil
+		},
+		"config subpath": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Containers[1].VolumeMounts[0].SubPath = "other"
+		},
+		"writable config mount": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Containers[1].VolumeMounts[0].ReadOnly = false
+		},
+		"shared config volume": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: configVolumeName, MountPath: "/config"}}
+		},
 		"foreign TLS volume": func(tpl *corev1.PodTemplateSpec) {
 			tpl.Spec.Volumes = append(tpl.Spec.Volumes, corev1.Volume{Name: tlsVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		},
@@ -173,6 +192,51 @@ func TestNetworkProxyMITM_RestoreConflicts(t *testing.T) {
 	delete(sts.Spec.Template.Annotations, proxyMarker)
 	sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: tlsVolumeName}}}
 	require.Empty(t, proxyAdmissionPatch(t, sts, "StatefulSet", admissionv1.Update, nil))
+}
+
+func TestNetworkProxyMITM_RestoreAfterTargetRename(t *testing.T) {
+	d := plainDeployment()
+	d.Spec.Template.Spec.Containers = append(d.Spec.Template.Spec.Containers, corev1.Container{Name: "second"})
+	d = mutateProxy(t, d, mitmConfig(), "app", "second")
+	d.Spec.Template.Annotations = nil
+	app := &d.Spec.Template.Spec.Containers[0]
+	app.Name = "renamed"
+	app.Env[0].Value = "/custom"
+	app.VolumeMounts = append(app.VolumeMounts, corev1.VolumeMount{Name: "data", MountPath: "/data"})
+	d.Spec.Template.Spec.Volumes = append(d.Spec.Template.Spec.Volumes, corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+
+	patch := proxyAdmissionPatch(t, d, "Deployment", admissionv1.Update, mitmConfig(), "app", "second")
+	var got appsv1.Deployment
+	require.NoError(t, json.Unmarshal(applyNativePatch(t, d, patch), &got))
+	require.Equal(t, "localhost/profile", got.Spec.Template.Annotations[proxyMarker])
+	containers := got.Spec.Template.Spec.Containers
+	require.Equal(t, app.VolumeMounts[1:], containers[0].VolumeMounts)
+	require.Equal(t, app.Env[:1], containers[0].Env)
+	require.Equal(t, d.Spec.Template.Spec.Containers[1:], containers[1:])
+	require.Empty(t, proxyAdmissionPatch(t, &got, "Deployment", admissionv1.Update, mitmConfig(), "app", "second"))
+
+	// Without the CA projection there is no evidence that the mount on
+	// the non-target belongs to this profile.
+	d.Spec.Template.Spec.Volumes = slices.DeleteFunc(d.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == caVolumeName
+	})
+	require.Empty(t, proxyAdmissionPatch(t, d, "Deployment", admissionv1.Update, mitmConfig(), "app", "second"))
+}
+
+func TestNetworkProxyMITM_RestorePreservesConfig(t *testing.T) {
+	d := mutateProxy(t, plainDeployment(), nil)
+	d.Spec.Template.Annotations = nil
+	spec := &d.Spec.Template.Spec
+	items := spec.Volumes[0].Secret.Items
+	items[0], items[2] = items[2], items[0]
+	items[0].Mode = ptr.To(int32(0440))
+	spec.Containers[1].Image = "proxy:updated"
+	spec.InitContainers = append([]corev1.Container{{Name: "setup"}}, spec.InitContainers...)
+	patch := proxyAdmissionPatch(t, d, "Deployment", admissionv1.Update, nil)
+	var got appsv1.Deployment
+	require.NoError(t, json.Unmarshal(applyNativePatch(t, d, patch), &got))
+	require.Equal(t, "localhost/profile", got.Spec.Template.Annotations[proxyMarker])
+	require.Equal(t, *spec, got.Spec.Template.Spec)
 }
 
 func TestNetworkProxyMITM_ConflictingReferences(t *testing.T) {

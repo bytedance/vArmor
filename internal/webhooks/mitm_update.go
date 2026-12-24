@@ -82,10 +82,15 @@ func buildNetworkProxyTemplatePatch(ref mutationTemplate, target varmor.Target, 
 	return patch.String()
 }
 
+func isMITMTarget(name string, target varmor.Target) bool {
+	return name != sidecarName && name != initName &&
+		(len(target.Containers) == 0 || slices.Contains(target.Containers, name))
+}
+
 func buildMITMTargetsPatch(ref mutationTemplate, target varmor.Target) string {
 	var patch strings.Builder
 	for i, c := range ref.Template.Spec.Containers {
-		if c.Name == sidecarName || c.Name == initName || len(target.Containers) != 0 && !slices.Contains(target.Containers, c.Name) {
+		if !isMITMTarget(c.Name, target) {
 			continue
 		}
 		patch.WriteString(buildNetworkProxyMITMTargetPatch(ref.Path, c, i))
@@ -108,14 +113,17 @@ func canInjectProxy(spec *corev1.PodSpec, mitm, microVM bool) bool {
 	}
 	for _, group := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
 		for _, c := range group {
-			if c.Name == sidecarName || c.Name == initName ||
-				slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return reserved(m.Name) }) ||
-				slices.ContainsFunc(c.VolumeDevices, func(d corev1.VolumeDevice) bool { return reserved(d.Name) }) {
+			if c.Name == sidecarName || c.Name == initName || referencesProxyVolume(&c, reserved) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func referencesProxyVolume(c *corev1.Container, reserved func(string) bool) bool {
+	return slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return reserved(m.Name) }) ||
+		slices.ContainsFunc(c.VolumeDevices, func(d corev1.VolumeDevice) bool { return reserved(d.Name) })
 }
 
 // Each application may mount the public CA, and only the proxy may mount
@@ -157,17 +165,45 @@ func removeMITMTrust(patch *strings.Builder, path string, c *corev1.Container, m
 // annotation no longer records its owner. A reserved name alone is not enough.
 func proxySidecarIndex(spec *corev1.PodSpec, profile string) int {
 	index := slices.IndexFunc(spec.Containers, func(c corev1.Container) bool { return c.Name == sidecarName })
-	if index < 0 || !slices.ContainsFunc(spec.Containers[index].VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == configVolumeName && m.MountPath == "/etc/envoy"
+	if index < 0 {
+		return -1
+	}
+	proxy := &spec.Containers[index]
+	if !slices.Contains(proxy.Args, "/etc/envoy/bootstrap.yaml") {
+		return -1
+	}
+	if !slices.ContainsFunc(proxy.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == configVolumeName && m.MountPath == "/etc/envoy" && m.ReadOnly && m.SubPath == "" && m.SubPathExpr == ""
 	}) {
 		return -1
 	}
 	for _, v := range spec.Volumes {
-		if v.Name == configVolumeName && v.Secret != nil && v.Secret.SecretName == profile {
+		if policy.IsProxyConfigVolume(v, profile) {
 			return index
 		}
 	}
 	return -1
+}
+
+// Restoring the marker also transfers responsibility for later cleanup.
+// Do not claim an incomplete proxy or a configuration volume shared with
+// other containers.
+func canRestoreProxy(spec *corev1.PodSpec, sidecar int) bool {
+	configVolume := func(name string) bool { return name == configVolumeName }
+	hasInit := false
+	for i := range spec.InitContainers {
+		c := &spec.InitContainers[i]
+		if referencesProxyVolume(c, configVolume) {
+			return false
+		}
+		hasInit = hasInit || c.Name == initName
+	}
+	for i := range spec.Containers {
+		if i != sidecar && referencesProxyVolume(&spec.Containers[i], configVolume) {
+			return false
+		}
+	}
+	return hasInit
 }
 
 // Modify individual list entries so other webhooks' fields and fields
@@ -176,7 +212,7 @@ func buildNetworkProxyUpdatePatch(ref mutationTemplate, cfg *varmor.NetworkProxy
 	spec := &ref.Template.Spec
 	enabled := proxyMITMEnabled(cfg)
 	sidecar := proxySidecarIndex(spec, profile)
-	if sidecar < 0 {
+	if sidecar < 0 || ref.restoreProxy && !canRestoreProxy(spec, sidecar) {
 		return ""
 	}
 	proxy := &spec.Containers[sidecar]
@@ -216,7 +252,14 @@ func buildNetworkProxyUpdatePatch(ref mutationTemplate, cfg *varmor.NetworkProxy
 		if !ok {
 			return ""
 		}
-		if !enabled && mount >= 0 {
+		// A renamed container can retain the injected CA even though it
+		// no longer matches target.containers. Keep its custom trust values.
+		if mount >= 0 && (!enabled || !isMITMTarget(c.Name, target)) {
+			// Without the backing CA volume, a non-target reference is
+			// ambiguous. Neither redirect it to a new Secret nor remove it.
+			if enabled && ca < 0 {
+				return ""
+			}
 			removeMITMTrust(&patch, fmt.Sprintf("%s/spec/containers/%d", ref.Path, i), c, mount)
 		}
 	}
