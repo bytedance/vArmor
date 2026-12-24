@@ -80,6 +80,7 @@ var (
 	clientRateLimitBurst       int
 	webhookTimeout             int
 	webhookMatchLabel          string
+	workloadAdapterConfigRaw   string
 	statusUpdateCycle          time.Duration
 	auditLogPaths              string
 	logFormat                  string
@@ -170,6 +171,7 @@ func main() {
 	flag.IntVar(&clientRateLimitBurst, "clientRateLimitBurst", 300, "Configure the maximum burst for throttle. Uses the client default if zero.")
 	flag.IntVar(&webhookTimeout, "webhookTimeout", int(config.WebhookTimeout), "Timeout for webhook configurations.")
 	flag.StringVar(&webhookMatchLabel, "webhookMatchLabel", "sandbox.varmor.org/enable=true", "Configure the matchLabel of webhook configuration, the valid format is key=value or nil")
+	flag.StringVar(&workloadAdapterConfigRaw, "workloadAdapterConfig", "", "Per-webhook-entry YAML overrides keyed by apps (Deployment, StatefulSet, DaemonSet), pod, or a registered custom <api-group>/<plural-resource>. Fields: enabled, failurePolicy (Ignore|Fail), timeoutSeconds (1-30), matchConditions (Kubernetes 1.30+). Example: {\"apps\":{\"failurePolicy\":\"Fail\"},\"widgets.example.com/widgets\":{\"timeoutSeconds\":10}}")
 	flag.DurationVar(&statusUpdateCycle, "statusUpdateCycle", time.Hour*2, "Configure the status update cycle for VarmorPolicy and ArmorProfile")
 	flag.StringVar(&auditLogPaths, "auditLogPaths", "/var/log/audit/audit.log|/var/log/kern.log", "Configure the file search list to select the audit log file and read the AppArmor and Seccomp audit events. Please use a vertical bar to separate the file paths, the first valid file will be used to track the audit events.")
 	flag.StringVar(&logFormat, "logFormat", "text", "Log format (text or json). Default is text.")
@@ -401,6 +403,12 @@ func main() {
 			os.Exit(1)
 		}
 
+		workloadAdapterConfig, err := webhookconfig.ParseWorkloadAdapterConfig(workloadAdapterConfigRaw)
+		if err != nil {
+			logger.WithName("SETUP").Error(err, "failed to parse --workloadAdapterConfig")
+			os.Exit(1)
+		}
+
 		wcFactory := kubeinformers.NewSharedInformerFactoryWithOptions(kubeClient, secretResyncPeriod)
 		webhookRegister := webhookconfig.NewRegister(
 			clientConfig,
@@ -417,6 +425,7 @@ func main() {
 			inContainer,
 			stopCh,
 			workloadRegistry,
+			workloadAdapterConfig,
 			logger.WithName("WEBHOOK-CONFIG"),
 		)
 		wcFactory.Start(stopCh)

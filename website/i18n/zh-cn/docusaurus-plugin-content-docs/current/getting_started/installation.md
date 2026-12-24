@@ -119,6 +119,23 @@ vArmor 只会对包含此 label 的 Workloads 开启沙箱防护。你可以使�
 --set "manager.args={--webhookMatchLabel=KEY=VALUE}"
 ```
 
+#### 配置变更 Webhook 条目
+Manager 会渲染 Deployment、StatefulSet 和 DaemonSet 共用的 `apps` 条目、内置的 `pod` 条目，以及已注册的自定义 adapter 条目。你可以通过 `manager.workloadAdapterConfig` 覆盖 `failurePolicy`、`timeoutSeconds` 或 Kubernetes 1.30+ 的 `matchConditions`；也可以设置 `enabled: false`，在 manager 重建 `MutatingWebhookConfiguration` 时省略对应条目。
+
+Manager 会在替换 Webhook 配置前检查 `matchConditions` 的结构和 CEL 语法。Kubernetes 仍可能拒绝表达式，例如表达式引用了未知字段或返回非布尔值。如果旧配置已删除，vArmor 的工作负载变更和策略校验 Webhook 可能持续不可用，直到注册成功。上线前，请在目标集群上对拟创建的 `MutatingWebhookConfiguration` 执行服务端 dry run。
+
+例如，关闭直接 Pod CREATE 准入，同时保留工作负载模板变更：
+
+```bash
+--set manager.workloadAdapterConfig.pod.enabled=false
+```
+
+关闭 `pod` 会跳过独立 Pod 和 Pod 目标策略的准入。Deployment、StatefulSet 和 DaemonSet 请求仍由独立的 `apps` 条目处理；这些工作负载会在准入时修补 Pod 模板，因此后续创建的 Pod 会保留相应改动。该设置不会影响已经运行的 Pod。
+
+对于已注册的自定义资源，使用 `<api-group>/<plural-resource>` 作为配置键，例如 `widgets.example.com/widgets`。覆盖设置适用于该资源在 vArmor 中注册的所有 API 版本共用的 Webhook 条目。`widget-v1` 之类的 adapter 名称会在启动时被拒绝。配置仅在 manager 启动时读取，修改后会滚动更新 manager 并重建 Webhook 配置。
+
+同一资源不同版本的 adapter 必须在应用覆盖设置前就 `failurePolicy`、`timeoutSeconds` 和 `matchConditions` 集合达成一致。未设置的失败策略视为 `Ignore`。未设置的超时继承 manager 的 `--webhookTimeout`，与任何固定超时不同。匹配条件按名称和表达式比较，顺序无关。操作类型可以因版本而异。
+
 #### 禁止重启存在的工作负载
 在创建、删除策略时，vArmor 允许用户通过策略的 `.spec.updateExistingWorkloads` 字段来决定是否对目标工作负载进行滚动更新。你可以通过此选项来关闭此特性。默认值：开启。
 

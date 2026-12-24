@@ -92,10 +92,9 @@ type Adapter interface {
 	PodTemplates(obj *unstructured.Unstructured) ([]PodTemplateRef, error)
 
 	// DefaultWebhookOptions returns the webhook defaults for this adapter;
-	// runtime configuration may override individual fields. Versioned
-	// adapters of one Kind merge into one entry that keeps the first
-	// adapter's MatchConditions, so they must declare the same
-	// Name/Expression set (order irrelevant); the registry enforces this.
+	// runtime configuration may override individual fields. The registry
+	// requires versions of one Kind to agree on failure policy, timeout,
+	// and the match condition set. Operations may differ by version.
 	DefaultWebhookOptions() WebhookOptions
 }
 
@@ -115,6 +114,7 @@ type PodTemplateRef struct {
 // default. The runtime configuration may override these values.
 type WebhookOptions struct {
 	// FailurePolicy is the admission failure policy (Ignore or Fail).
+	// An empty value defaults to Ignore.
 	FailurePolicy admissionregistrationv1.FailurePolicyType
 
 	// TimeoutSeconds is the webhook timeout; zero means use the manager
@@ -127,4 +127,25 @@ type WebhookOptions struct {
 
 	// Operations are the admission operations this webhook applies to.
 	Operations []admissionregistrationv1.OperationType
+}
+
+// WorkloadAdapterConfig is one --workloadAdapterConfig map entry, keyed by
+// apps (Deployment, StatefulSet and DaemonSet), pod, or a registered custom
+// <api-group>/<plural-resource> shared by all served versions of that resource.
+// Nil scalars inherit defaults; a non-nil value replaces (an explicit empty
+// MatchConditions clears the inherited ones). Enabled defaults to true; false
+// omits this entry from the rebuilt MutatingWebhookConfiguration.
+type WorkloadAdapterConfig struct {
+	// Enabled toggles registration of this webhook entry.
+	Enabled *bool `yaml:"enabled,omitempty"`
+
+	// FailurePolicy overrides the admission failure policy.
+	FailurePolicy *admissionregistrationv1.FailurePolicyType `yaml:"failurePolicy,omitempty"`
+
+	// TimeoutSeconds overrides the webhook timeout in seconds (1..30).
+	TimeoutSeconds *int32 `yaml:"timeoutSeconds,omitempty"`
+
+	// MatchConditions replaces the webhook's CEL match conditions. vArmor
+	// requires Kubernetes 1.30 or later for entries with match conditions.
+	MatchConditions []admissionregistrationv1.MatchCondition `yaml:"matchConditions,omitempty"`
 }

@@ -125,9 +125,7 @@ func TestIsBuiltInKind(t *testing.T) {
 	}
 }
 
-// TestNewRegistry_MultiVersionMatchConditions covers the acceptance side of
-// the MatchConditions guard; divergent cases are in the error table below.
-func TestNewRegistry_MultiVersionMatchConditions(t *testing.T) {
+func TestNewRegistry_MultiVersionWebhookOptions(t *testing.T) {
 	conditions := []admissionregistrationv1.MatchCondition{
 		{Name: "exclude-lease-objects", Expression: "!has(object.metadata.labels['lease'])"},
 	}
@@ -149,6 +147,15 @@ func TestNewRegistry_MultiVersionMatchConditions(t *testing.T) {
 			name:      "nil and empty-slice conditions are equivalent",
 			v1Options: WebhookOptions{},
 			v2Options: WebhookOptions{MatchConditions: []admissionregistrationv1.MatchCondition{}},
+		},
+		{
+			name:      "unset failure policy is equivalent to Ignore",
+			v2Options: WebhookOptions{FailurePolicy: admissionregistrationv1.Ignore},
+		},
+		{
+			name:      "same fixed timeout and different operations are accepted",
+			v1Options: WebhookOptions{TimeoutSeconds: 10, Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create}},
+			v2Options: WebhookOptions{TimeoutSeconds: 10, Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update}},
 		},
 		{
 			name: "same condition set in a different order is accepted",
@@ -178,7 +185,7 @@ func TestNewRegistry_MultiVersionMatchConditions(t *testing.T) {
 			}
 			r, err := NewRegistry(v1, v2)
 			if err != nil {
-				t.Fatalf("versioned adapters with compatible MatchConditions must coexist: %v", err)
+				t.Fatalf("versioned adapters with compatible webhook defaults must coexist: %v", err)
 			}
 			if got := r.List(); len(got) != 2 {
 				t.Fatalf("List() returned %d adapters, want 2", len(got))
@@ -293,6 +300,24 @@ func TestNewRegistry_InvalidAdaptersReturnErrors(t *testing.T) {
 			// Same (group, plural) as the base adapter but a different Kind:
 			// both would render one entry name and fuse through the merge.
 			adapters: base(FakeAdapter{AdapterName: "b", AdapterGVK: gvk("g.io", "v1", "B"), AdapterGVR: gvr("g.io", "v1", "as")}),
+		},
+		{
+			name: "divergent FailurePolicy across served versions",
+			adapters: base(FakeAdapter{
+				AdapterName: "b",
+				AdapterGVK:  gvk("g.io", "v2", "A"),
+				AdapterGVR:  gvr("g.io", "v2", "as"),
+				Options:     WebhookOptions{FailurePolicy: admissionregistrationv1.Fail},
+			}),
+		},
+		{
+			name: "global and fixed timeouts across served versions",
+			adapters: base(FakeAdapter{
+				AdapterName: "b",
+				AdapterGVK:  gvk("g.io", "v2", "A"),
+				AdapterGVR:  gvr("g.io", "v2", "as"),
+				Options:     WebhookOptions{TimeoutSeconds: 10},
+			}),
 		},
 		{
 			name: "divergent MatchConditions across served versions",
