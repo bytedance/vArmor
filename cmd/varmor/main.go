@@ -488,6 +488,7 @@ func main() {
 			kubeClient.AuthenticationV1(),
 			kubeClient.AuthorizationV1(),
 			statusUpdateCycle,
+			bpfExclusiveMode,
 			metricsModule,
 			logger.WithName("STATUS-SERVICE"),
 		)
@@ -591,6 +592,7 @@ func main() {
 				varmorClient.CrdV1beta1(),
 				nsFactory.Core().V1().Namespaces(),
 				cacher,
+				bpfExclusiveMode,
 				stopCh,
 				logger.WithName("PROXY-CONFIG-PROPAGATOR"))
 			nsFactory.Start(stopCh)

@@ -27,6 +27,19 @@ import (
 	"github.com/bytedance/vArmor/pkg/workload"
 )
 
+func validatePolicyEnforcer(value string, bpfExclusiveMode bool) (varmortypes.Enforcer, string) {
+	e := varmortypes.GetEnforcerType(value)
+	switch {
+	case e == varmortypes.Unknown:
+		return e, "The enforcer field contains an unsupported or malformed value."
+	case varmorconfig.NetworkProxyPolicyDisabled(value):
+		return e, varmorconfig.NetworkProxyDisabledMessage
+	case bpfExclusiveMode && e.ConflictsWithBPFExclusiveMode():
+		return e, "AppArmor and BPF cannot be used together when BPF exclusive mode is enabled."
+	}
+	return e, ""
+}
+
 // ValidateAddPolicy validates policy objects for creation operations.
 // This is a generic validation function that supports both VarmorPolicy and VarmorClusterPolicy types.
 // It performs comprehensive validation checks including target specification, policy mode requirements,
@@ -37,38 +50,33 @@ import (
 //   - behaviorModelingEnabled: Flag indicating if the behavior modeling feature of vArmor is enabled
 //   - registry: The process's explicitly constructed workload adapter registry; the function
 //     keeps no global adapter state of its own
+//   - bpfExclusiveMode: Whether BPF protection disables AppArmor on targeted containers
 //
 // Returns:
 //   - bool: true if validation passes, false otherwise
 //   - string: Detailed error message if validation fails, empty string if validation passes
-func ValidateAddPolicy(policy interface{}, behaviorModelingEnabled bool, registry *workload.Registry) (bool, string) {
+func ValidateAddPolicy(policy interface{}, behaviorModelingEnabled bool, registry *workload.Registry, bpfExclusiveMode bool) (bool, string) {
 	var spec varmor.VarmorPolicySpec
 	var namespace, name string
 	var clusterScope bool
-	var enforcers varmortypes.Enforcer
 
 	switch p := policy.(type) {
 	case *varmor.VarmorPolicy:
 		spec = p.Spec
 		namespace = p.Namespace
 		name = p.Name
-		enforcers = varmortypes.GetEnforcerType(p.Spec.Policy.Enforcer)
 	case *varmor.VarmorClusterPolicy:
 		spec = p.Spec
 		namespace = varmorconfig.Namespace
 		name = p.Name
-		enforcers = varmortypes.GetEnforcerType(p.Spec.Policy.Enforcer)
 		clusterScope = true
 	default:
 		return false, "The policy type is not supported."
 	}
 
-	if enforcers == varmortypes.Unknown {
-		return false, "The enforcer field contains an unsupported or malformed value."
-	}
-
-	if varmorconfig.NetworkProxyPolicyDisabled(spec.Policy.Enforcer) {
-		return false, varmorconfig.NetworkProxyDisabledMessage
+	enforcers, message := validatePolicyEnforcer(spec.Policy.Enforcer, bpfExclusiveMode)
+	if message != "" {
+		return false, message
 	}
 
 	// Built-in kinds keep their hard-coded check and never consult the
@@ -169,35 +177,30 @@ func ValidateAddPolicy(policy interface{}, behaviorModelingEnabled bool, registr
 //   - oldEnforcer: The previous enforcer configuration from the existing policy
 //   - oldTarget: The previous target configuration from the existing policy
 //   - oldProxyConfig: The previous NetworkProxyConfig (nil to skip immutability checks on ProxyUID/Port/AdminPort)
+//   - bpfExclusiveMode: Whether BPF protection disables AppArmor on targeted containers
 //
 // Returns:
 //   - bool: true if validation passes, false otherwise
 //   - string: Detailed error message if validation fails, empty string if validation passes
-func ValidateUpdatePolicy(policy interface{}, oldEnforcer string, oldTarget varmor.Target, oldProxyConfig *varmor.NetworkProxyConfig) (bool, string) {
+func ValidateUpdatePolicy(policy interface{}, oldEnforcer string, oldTarget varmor.Target, oldProxyConfig *varmor.NetworkProxyConfig, bpfExclusiveMode bool) (bool, string) {
 	// Extract common policy specification fields from different policy types
-	var newEnforcers varmortypes.Enforcer
 	var newSpec varmor.VarmorPolicySpec
 	var newStatus varmor.VarmorPolicyStatus
 
 	switch p := policy.(type) {
 	case *varmor.VarmorPolicy:
-		newEnforcers = varmortypes.GetEnforcerType(p.Spec.Policy.Enforcer)
 		newSpec = p.Spec
 		newStatus = p.Status
 	case *varmor.VarmorClusterPolicy:
-		newEnforcers = varmortypes.GetEnforcerType(p.Spec.Policy.Enforcer)
 		newSpec = p.Spec
 		newStatus = p.Status
 	default:
 		return false, "The policy type is not supported."
 	}
 
-	if newEnforcers == varmortypes.Unknown {
-		return false, "The enforcer field contains an unsupported or malformed value."
-	}
-
-	if varmorconfig.NetworkProxyPolicyDisabled(newSpec.Policy.Enforcer) {
-		return false, varmorconfig.NetworkProxyDisabledMessage
+	newEnforcers, message := validatePolicyEnforcer(newSpec.Policy.Enforcer, bpfExclusiveMode)
+	if message != "" {
+		return false, message
 	}
 
 	oldEnforcers := varmortypes.GetEnforcerType(oldEnforcer)

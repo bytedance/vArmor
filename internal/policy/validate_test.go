@@ -52,7 +52,7 @@ func TestValidateAddPolicy_MultiVersionAdapterTargetKind(t *testing.T) {
 			Policy: varmor.Policy{Enforcer: "AppArmor", Mode: varmor.RuntimeDefaultMode},
 		},
 	}
-	valid, message := ValidateAddPolicy(policy, true, registry)
+	valid, message := ValidateAddPolicy(policy, true, registry, false)
 	assert.True(t, valid, "version-less Target.Kind must resolve with versioned adapters: %s", message)
 	assert.Empty(t, message)
 }
@@ -76,7 +76,7 @@ func TestValidateAddPolicy_ValidVarmorPolicy(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid policy should pass validation")
 	assert.Equal(t, "", message, "Should return empty message when validation passes")
 }
@@ -99,7 +99,7 @@ func TestValidateAddPolicy_ValidVarmorClusterPolicy(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid cluster policy should pass validation")
 	assert.Equal(t, "", message, "Should return empty message when validation passes")
 }
@@ -108,7 +108,7 @@ func TestValidateAddPolicy_ValidVarmorClusterPolicy(t *testing.T) {
 func TestValidateAddPolicy_UnsupportedPolicyType(t *testing.T) {
 	invalidPolicy := "invalid policy type"
 
-	valid, message := ValidateAddPolicy(invalidPolicy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(invalidPolicy, true, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "Unsupported policy type should fail validation")
 	assert.Equal(t, "The policy type is not supported.", message)
 }
@@ -148,7 +148,7 @@ func TestValidateAddPolicy_RegisteredTargetKinds(t *testing.T) {
 				},
 			}
 
-			valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+			valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 			if tc.wantOK {
 				assert.True(t, valid, "kind %q should be accepted, got message: %s", tc.kind, message)
 				assert.Empty(t, message)
@@ -179,7 +179,7 @@ func TestValidateAddPolicy_EmptyTargetNameAndSelector(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "Empty target name and selector should fail validation")
 	assert.Contains(t, message, "The target name and selector are empty")
 }
@@ -206,7 +206,7 @@ func TestValidateAddPolicy_BothTargetNameAndSelector(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "Both target name and selector specified should fail validation")
 	assert.Contains(t, message, "The target name and selector are exclusive")
 }
@@ -231,7 +231,7 @@ func TestValidateAddPolicy_EnhanceProtectModeWithoutConfig(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "EnhanceProtect mode without configuration should fail validation")
 	assert.Contains(t, message, "The enhanceProtect field should be set when the policy runs in the EnhanceProtect mode")
 }
@@ -256,7 +256,7 @@ func TestValidateAddPolicy_BehaviorModelingModeWithoutFeature(t *testing.T) {
 	}
 
 	// behaviorModelingEnabled = false
-	valid, message := ValidateAddPolicy(policy, false, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, false, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "BehaviorModeling mode without feature enabled should fail validation")
 	assert.Contains(t, message, "The BehaviorModeling feature of vArmor is not enabled")
 }
@@ -282,7 +282,7 @@ func TestValidateAddPolicy_BehaviorModelingModeWithoutOptions(t *testing.T) {
 	}
 
 	// behaviorModelingEnabled = true
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "BehaviorModeling mode without configuration options should fail validation")
 	assert.Contains(t, message, "The modelingOptions field should be set when the policy runs in the BehaviorModeling mode")
 }
@@ -309,7 +309,7 @@ func TestValidateAddPolicy_ValidBehaviorModelingMode(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid BehaviorModeling mode should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -336,7 +336,7 @@ func TestValidateAddPolicy_ValidEnhanceProtectMode(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid EnhanceProtect mode should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -362,7 +362,7 @@ func TestValidateAddPolicy_ValidTargetSelector(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid target selector should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -388,7 +388,7 @@ func TestValidateAddPolicy_LongPolicyName(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.False(t, valid, "Policy name that is too long should fail validation")
 	assert.Contains(t, message, "The length of policy object name is too long")
 }
@@ -415,7 +415,7 @@ func TestValidateAddPolicy_ValidDefenseInDepthMode(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid DefenseInDepth mode should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -439,7 +439,7 @@ func TestValidateAddPolicy_ValidAlwaysAllowMode(t *testing.T) {
 		},
 	}
 
-	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+	valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 	assert.True(t, valid, "Valid AlwaysAllow mode should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -472,7 +472,7 @@ func TestValidateUpdatePolicy_ValidUpdate(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid policy update should pass validation")
 	assert.Equal(t, "", message, "Validation passes when validation passes")
 }
@@ -547,6 +547,7 @@ func TestValidateUpdatePolicy_RemoveNetworkProxyConfig(t *testing.T) {
 				"AppArmor",
 				policy.Spec.Target,
 				tt.oldProxyConfig,
+				false,
 			)
 			assert.Equal(t, tt.valid, valid)
 			if tt.valid {
@@ -567,7 +568,7 @@ func TestValidateUpdatePolicy_UnsupportedPolicyType(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(invalidPolicy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(invalidPolicy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "Unsupported policy type should fail validation")
 	assert.Equal(t, "The policy type is not supported.", message)
 }
@@ -600,7 +601,7 @@ func TestValidateUpdatePolicy_TargetModified(t *testing.T) {
 		Name: "test-deployment", // Original target name
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "Target field modification should fail validation")
 	assert.Contains(t, message, "Modifying the target field of a policy is not allowed")
 }
@@ -633,7 +634,7 @@ func TestValidateUpdatePolicy_SwitchFromBehaviorModelingIncomplete(t *testing.T)
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "Switch from BehaviorModeling mode but modeling is not complete should fail validation")
 	assert.Contains(t, message, "Switching the mode of a policy from BehaviorModeling to others is not allowed")
 }
@@ -666,7 +667,7 @@ func TestValidateUpdatePolicy_SwitchFromBehaviorModelingComplete(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Switch from BehaviorModeling mode to RuntimeDefault mode should pass validation")
 	assert.Equal(t, "", message, "Validation passes when validation passes")
 }
@@ -699,7 +700,7 @@ func TestValidateUpdatePolicy_EnforcerModifiedDuringModeling(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "Modification of enforcer field during modeling should fail validation")
 	assert.Contains(t, message, "Modifying the enforcer field of a policy is not allowed when behavior modeling is still incomplete.")
 }
@@ -735,7 +736,7 @@ func TestValidateUpdatePolicy_EnforcerModifiedAfterModeling(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Modification of enforcer field after modeling should pass validation")
 	assert.Equal(t, "", message, "Validation passes when validation passes")
 }
@@ -768,7 +769,7 @@ func TestValidateUpdatePolicy_RemoveAppArmorEnforcer(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "Removal of AppArmor enforcer should fail validation")
 	assert.Contains(t, message, "Modifying a policy to remove the AppArmor, Seccomp, or NetworkProxy enforcer is not allowed")
 }
@@ -803,7 +804,7 @@ func TestValidateUpdatePolicy_RemoveNetworkProxyEnforcer(t *testing.T) {
 
 	for _, tt := range policies {
 		t.Run(tt.name, func(t *testing.T) {
-			valid, message := ValidateUpdatePolicy(tt.policy, "NetworkProxyBPF", target, nil)
+			valid, message := ValidateUpdatePolicy(tt.policy, "NetworkProxyBPF", target, nil, false)
 			assert.False(t, valid, "Removing NetworkProxy while retaining BPF should fail validation")
 			assert.Contains(t, message, "remove the AppArmor, Seccomp, or NetworkProxy enforcer is not allowed")
 		})
@@ -839,7 +840,7 @@ func TestValidateUpdatePolicy_EnhanceProtectModeWithoutConfig(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "EnhanceProtect mode without configuration should fail validation")
 	assert.Contains(t, message, "The enhanceProtect field should be set when the policy runs in the EnhanceProtect mode")
 }
@@ -873,7 +874,7 @@ func TestValidateUpdatePolicy_BehaviorModelingModeWithoutOptions(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.False(t, valid, "BehaviorModeling mode without configuration options should fail validation")
 	assert.Contains(t, message, "The modelingOptions field should be set when the policy runs in the BehaviorModeling mode")
 }
@@ -905,7 +906,7 @@ func TestValidateUpdatePolicy_ValidVarmorClusterPolicy(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid cluster policy update should pass validation")
 	assert.Equal(t, "", message, "Validation passes when validation passes")
 }
@@ -941,7 +942,7 @@ func TestValidateUpdatePolicy_ValidEnhanceProtectMode(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid EnhanceProtect mode update should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -977,7 +978,7 @@ func TestValidateUpdatePolicy_ValidBehaviorModelingMode(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid BehaviorModeling mode update should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -1013,7 +1014,7 @@ func TestValidateUpdatePolicy_ValidDefenseInDepthMode(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid DefenseInDepth mode update should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -1046,7 +1047,7 @@ func TestValidateUpdatePolicy_ValidAlwaysAllowMode(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid AlwaysAllow mode update should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -1079,7 +1080,7 @@ func TestValidateUpdatePolicy_ValidEnforcerCombination(t *testing.T) {
 		Name: "test-deployment",
 	}
 
-	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil)
+	valid, message := ValidateUpdatePolicy(policy, oldEnforcer, oldTarget, nil, false)
 	assert.True(t, valid, "Valid enforcer combination update should pass validation")
 	assert.Equal(t, "", message)
 }
@@ -1371,14 +1372,14 @@ func TestValidatePolicy_RejectsMalformedEnforcer(t *testing.T) {
 		for _, enforcer := range invalidEnforcers {
 			t.Run(resource.name+"/create/"+enforcer, func(t *testing.T) {
 				policy := policyForEnforcerValidation(enforcer, resource.clusterScope)
-				valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+				valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 				assert.False(t, valid, "malformed enforcer %q should be rejected", enforcer)
 				assert.Contains(t, message, "enforcer")
 			})
 
 			t.Run(resource.name+"/update/"+enforcer, func(t *testing.T) {
 				policy := policyForEnforcerValidation(enforcer, resource.clusterScope)
-				valid, message := ValidateUpdatePolicy(policy, "BPF", target, nil)
+				valid, message := ValidateUpdatePolicy(policy, "BPF", target, nil, false)
 				assert.False(t, valid, "malformed enforcer %q should be rejected", enforcer)
 				assert.Contains(t, message, "enforcer")
 			})
@@ -1406,10 +1407,10 @@ func TestValidatePolicy_AcceptsSupportedEnforcerCombinations(t *testing.T) {
 		for _, enforcer := range validEnforcers {
 			t.Run(resource.name+"/"+enforcer, func(t *testing.T) {
 				policy := policyForEnforcerValidation(enforcer, resource.clusterScope)
-				valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t))
+				valid, message := ValidateAddPolicy(policy, true, workloadtest.NewRegistry(t), false)
 				assert.True(t, valid, "supported enforcer %q should be accepted on create: %s", enforcer, message)
 
-				valid, message = ValidateUpdatePolicy(policy, enforcer, target, nil)
+				valid, message = ValidateUpdatePolicy(policy, enforcer, target, nil, false)
 				assert.True(t, valid, "supported enforcer %q should be accepted on update: %s", enforcer, message)
 			})
 		}

@@ -19,77 +19,56 @@ import (
 
 	"github.com/go-logr/logr"
 	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	varmorpolicy "github.com/bytedance/vArmor/internal/policy"
+	varmortypes "github.com/bytedance/vArmor/internal/types"
 )
 
 func (ws *WebhookServer) validatePolicy(request *admissionv1.AdmissionRequest, new, old interface{}, logger logr.Logger) *admissionv1.AdmissionResponse {
-	switch request.Kind.Kind {
-	case "VarmorClusterPolicy":
-		switch request.Operation {
-		case admissionv1.Create:
-			logger.V(2).Info("policy validating", "new", new)
-
-			valid, message := varmorpolicy.ValidateAddPolicy(new, ws.enableBehaviorModeling, ws.registry)
-			if !valid {
-				return failureResponse(request.UID, message)
-			}
-
-		case admissionv1.Update:
-			logger.V(2).Info("policy validating", "new", new, "old", old)
-
-			oldClusterPolicy := old.(*varmor.VarmorClusterPolicy)
-			if varmorconfig.NetworkProxyPolicyDisabled(oldClusterPolicy.Spec.Policy.Enforcer) && reflect.DeepEqual(oldClusterPolicy.Spec, new.(*varmor.VarmorClusterPolicy).Spec) {
-				return successResponse(request.UID, nil)
-			}
-			oldClusterProxyConfig := oldClusterPolicy.Spec.Policy.NetworkProxyConfig
-			if oldClusterProxyConfig == nil {
-				oldClusterProxyConfig = &varmor.NetworkProxyConfig{}
-			}
-			valid, message := varmorpolicy.ValidateUpdatePolicy(
-				new,
-				oldClusterPolicy.Spec.Policy.Enforcer,
-				oldClusterPolicy.Spec.Target,
-				oldClusterProxyConfig,
-			)
-			if !valid {
-				return failureResponse(request.UID, message)
-			}
+	if request.Kind.Kind != "VarmorPolicy" && request.Kind.Kind != "VarmorClusterPolicy" {
+		return successResponse(request.UID, nil)
+	}
+	switch request.Operation {
+	case admissionv1.Create:
+		logger.V(2).Info("policy validating", "new", new)
+		valid, message := varmorpolicy.ValidateAddPolicy(new, ws.enableBehaviorModeling, ws.registry, ws.bpfExclusiveMode)
+		if !valid {
+			return failureResponse(request.UID, message)
 		}
-	case "VarmorPolicy":
-		switch request.Operation {
-		case admissionv1.Create:
-			logger.V(2).Info("policy validating", "new", new)
+	case admissionv1.Update:
+		logger.V(2).Info("policy validating", "new", new, "old", old)
+		var previous, next *varmor.VarmorPolicySpec
+		var oldMeta, newMeta *metav1.ObjectMeta
+		if request.Kind.Kind == "VarmorClusterPolicy" {
+			before, after := old.(*varmor.VarmorClusterPolicy), new.(*varmor.VarmorClusterPolicy)
+			previous, next = &before.Spec, &after.Spec
+			oldMeta, newMeta = &before.ObjectMeta, &after.ObjectMeta
+		} else {
+			before, after := old.(*varmor.VarmorPolicy), new.(*varmor.VarmorPolicy)
+			previous, next = &before.Spec, &after.Spec
+			oldMeta, newMeta = &before.ObjectMeta, &after.ObjectMeta
+		}
 
-			valid, message := varmorpolicy.ValidateAddPolicy(new, ws.enableBehaviorModeling, ws.registry)
-			if !valid {
-				return failureResponse(request.UID, message)
-			}
-
-		case admissionv1.Update:
-			logger.V(2).Info("policy validating", "new", new, "old", old)
-
-			oldPolicy := old.(*varmor.VarmorPolicy)
-			if varmorconfig.NetworkProxyPolicyDisabled(oldPolicy.Spec.Policy.Enforcer) && reflect.DeepEqual(oldPolicy.Spec, new.(*varmor.VarmorPolicy).Spec) {
-				return successResponse(request.UID, nil)
-			}
-			oldProxyConfig := oldPolicy.Spec.Policy.NetworkProxyConfig
-			if oldProxyConfig == nil {
-				oldProxyConfig = &varmor.NetworkProxyConfig{}
-			}
-			valid, message := varmorpolicy.ValidateUpdatePolicy(
-				new,
-				oldPolicy.Spec.Policy.Enforcer,
-				oldPolicy.Spec.Target,
-				oldProxyConfig,
-			)
-			if !valid {
-				return failureResponse(request.UID, message)
-			}
+		// A policy stored before exclusive mode was enabled must still be
+		// deletable. Kubernetes removes finalizers through the update webhook.
+		enforcer := previous.Policy.Enforcer
+		finalizingConflict := ws.bpfExclusiveMode && oldMeta.DeletionTimestamp != nil &&
+			len(newMeta.Finalizers) < len(oldMeta.Finalizers) &&
+			varmortypes.GetEnforcerType(enforcer).ConflictsWithBPFExclusiveMode()
+		if (finalizingConflict || varmorconfig.NetworkProxyPolicyDisabled(enforcer)) && reflect.DeepEqual(previous, next) {
+			return successResponse(request.UID, nil)
+		}
+		oldProxyConfig := previous.Policy.NetworkProxyConfig
+		if oldProxyConfig == nil {
+			oldProxyConfig = &varmor.NetworkProxyConfig{}
+		}
+		valid, message := varmorpolicy.ValidateUpdatePolicy(new, enforcer, previous.Target, oldProxyConfig, ws.bpfExclusiveMode)
+		if !valid {
+			return failureResponse(request.UID, message)
 		}
 	}
-
 	return successResponse(request.UID, nil)
 }

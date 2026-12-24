@@ -27,6 +27,7 @@ import (
 
 	v "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	"github.com/bytedance/vArmor/internal/config"
+	"github.com/bytedance/vArmor/internal/policycacher"
 	"github.com/bytedance/vArmor/internal/profile"
 	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
 	"github.com/bytedance/vArmor/internal/status/common"
@@ -220,4 +221,91 @@ func TestForbiddenClusterUpdateRecovery(t *testing.T) {
 	restored := read().Status
 	require.True(t, restored.Ready)
 	requirePolicyCondition(t, &restored, v.VarmorPolicyReady, core.ConditionTrue, "AllAgentsReady")
+}
+
+// Admission can be bypassed, and an existing policy can predate the flag.
+// Neither controller should publish a conflicting profile in either case.
+func TestBPFExclusive_ControllerValidation(t *testing.T) {
+	for _, kind := range []string{"VarmorPolicy", "VarmorClusterPolicy"} {
+		for _, event := range []v.VarmorPolicyConditionType{v.VarmorPolicyCreated, v.VarmorPolicyUpdated} {
+			t.Run(kind+"/"+string(event), func(t *testing.T) {
+				p := policyForEnforcerValidation("AppArmorBPF", kind == "VarmorClusterPolicy")
+				client := fake.NewSimpleClientset(p.(runtime.Object))
+				cr := client.CrdV1beta1()
+				old := &v.ArmorProfile{}
+				old.Spec.Profile.Enforcer = "AppArmor"
+				var status v.VarmorPolicyStatus
+				switch obj := p.(type) {
+				case *v.VarmorPolicy:
+					c := PolicyController{varmorInterface: cr, bpfExclusiveMode: true}
+					if event == v.VarmorPolicyCreated {
+						require.NoError(t, c.handleAddVarmorPolicy(obj, "profile"))
+					} else {
+						old.Spec.Target = obj.Spec.Target
+						require.NoError(t, c.handleUpdateVarmorPolicy(obj, old))
+					}
+					got, err := cr.VarmorPolicies(obj.Namespace).Get(t.Context(), obj.Name, meta.GetOptions{})
+					require.NoError(t, err)
+					status = got.Status
+				case *v.VarmorClusterPolicy:
+					c := ClusterPolicyController{varmorInterface: cr, bpfExclusiveMode: true}
+					if event == v.VarmorPolicyCreated {
+						require.NoError(t, c.handleAddVarmorClusterPolicy(obj, "profile"))
+					} else {
+						old.Spec.Target = obj.Spec.Target
+						require.NoError(t, c.handleUpdateVarmorClusterPolicy(obj, old))
+					}
+					got, err := cr.VarmorClusterPolicies().Get(t.Context(), obj.Name, meta.GetOptions{})
+					require.NoError(t, err)
+					status = got.Status
+				}
+				require.False(t, status.Ready)
+				condition := requirePolicyCondition(t, &status, event, core.ConditionFalse, "Forbidden")
+				require.Contains(t, condition.Message, "BPF exclusive mode")
+				for _, a := range client.Actions() {
+					require.NotEqual(t, "armorprofiles", a.GetResource().Resource)
+				}
+			})
+		}
+	}
+}
+
+// Namespace events publish Secrets independently of policy reconciliation.
+// The live policy may have changed since the informer snapshot.
+func TestBPFExclusive_NamespacePropagation(t *testing.T) {
+	const conflict = "NetworkProxyAppArmorBPF"
+	for _, tc := range []struct {
+		name, cached, live string
+		exclusive          bool
+		writes             int32
+	}{
+		{"existing conflict", conflict, conflict, true, 0},
+		{"new conflict", "NetworkProxy", conflict, true, 0},
+		{"corrected", conflict, "NetworkProxyAppArmor", true, 1},
+		{"compatible", "NetworkProxyBPF", "NetworkProxyBPF", true, 1},
+		{"disabled", conflict, conflict, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ns, name = "new", "example"
+			kube, writes := newMITMSecretTestClient(t, ns)
+			vcp := &v.VarmorClusterPolicy{
+				ObjectMeta: meta.ObjectMeta{Name: name, UID: "owner"},
+				Spec: v.VarmorPolicySpec{
+					Target: v.Target{Kind: "Deployment", Name: "demo"},
+					Policy: v.Policy{Mode: v.AlwaysAllowMode, Enforcer: tc.live},
+				},
+			}
+			p := ProxyConfigPropagator{
+				kubeClient:       kube,
+				varmorInterface:  fake.NewSimpleClientset(vcp).CrdV1beta1(),
+				bpfExclusiveMode: tc.exclusive,
+				policyCacher: &policycacher.PolicyCacher{
+					ClusterPolicyEnforcer: map[string]string{name: tc.cached},
+					ClusterPolicyMode:     map[string]v.VarmorPolicyMode{name: v.AlwaysAllowMode},
+				},
+			}
+			p.addNamespace(&core.Namespace{ObjectMeta: meta.ObjectMeta{Name: ns}})
+			require.Equal(t, tc.writes, writes.Load())
+		})
+	}
 }

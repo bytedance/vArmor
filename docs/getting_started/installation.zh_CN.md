@@ -148,6 +148,10 @@ vArmor 的 Agent 默认运行在独立的网络命名空间中，并在端口 `9
 --set bpfExclusiveMode.enabled=true
 ```
 
+开启前，请检查 VarmorPolicy 和 VarmorClusterPolicy 是否同时使用了 BPF 和 AppArmor，即使组合中还有其他 enforcer 也要检查。独占模式下，准入校验会拒绝创建或更新包含此类组合的策略。对于已有的冲突策略，控制器会报告 `Forbidden`，工作负载 Webhook 会跳过该策略并继续匹配其他策略。请在切换模式前移除策略中的 BPF，或重建不含 AppArmor 的策略。
+
+在 Kubernetes 1.30 及以上版本，控制器和 Webhook 都会将容器的 AppArmor profile 设为 `Unconfined`，删除与之冲突的旧版 Kubernetes AppArmor 注解，并保留值为 `unconfined` 的注解。此覆盖只作用于实际启用 BPF 防护的目标容器。移除防护时不会恢复原来的 profile。
+
 #### 卸载所有 AppArmor 配置文件
 当 Agent 退出或 vArmor 被卸载时，所有被 vArmor 管理的 AppArmor profile 都不会被自动卸载。
 您可以使用下面的选项来改变此行为。默认值：关闭。

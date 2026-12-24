@@ -68,9 +68,9 @@ func TestValidatePolicy_EquivalentMITMDomains(t *testing.T) {
 						assert.Contains(t, msg, "duplicates the identity")
 					}
 				}
-				check(ValidateAddPolicy(obj, true, workloadtest.NewRegistry(t)))
-				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target, nil))
-				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target, &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: tc.domains[:1]}}))
+				check(ValidateAddPolicy(obj, true, workloadtest.NewRegistry(t), false))
+				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target, nil, false))
+				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target, &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: tc.domains[:1]}}, false))
 				after, err := json.Marshal(obj)
 				assert.NoError(t, err)
 				assert.Equal(t, string(before), string(after), "validation must not merge headers or rewrite domains")
@@ -140,10 +140,10 @@ func TestValidatePolicy_MITMDomainReferences(t *testing.T) {
 						assert.Empty(t, msg)
 					}
 				}
-				check(ValidateAddPolicy(obj, true, workloadtest.NewRegistry(t)))
-				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target, nil))
+				check(ValidateAddPolicy(obj, true, workloadtest.NewRegistry(t), false))
+				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target, nil, false))
 				check(ValidateUpdatePolicy(obj, "NetworkProxy", spec.Target,
-					&varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"api.example.com"}}}))
+					&varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"api.example.com"}}}, false))
 				after, err := json.Marshal(obj)
 				assert.NoError(t, err)
 				assert.Equal(t, string(before), string(after), "validation must not rewrite domains or credentials")

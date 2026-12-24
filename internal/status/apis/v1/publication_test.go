@@ -183,3 +183,45 @@ func TestForbiddenClusterUpdateSurvivesPeriodicRefresh(t *testing.T) {
 		})
 	}
 }
+
+// An agent can report the old profile before the policy controller records
+// its validation failure. That report should not mark the policy ready.
+func TestBPFExclusive_PreviousProfileReport(t *testing.T) {
+	for _, kind := range []string{"VarmorPolicy", "VarmorClusterPolicy"} {
+		t.Run(kind, func(t *testing.T) {
+			const name = "example"
+			ns, key := "default", "default/"+name
+			spec := v.VarmorPolicySpec{
+				Target: v.Target{Kind: "Deployment", Name: "demo"},
+				Policy: v.Policy{Enforcer: "AppArmorBPF", Mode: v.AlwaysAllowMode},
+			}
+			var obj runtime.Object = &v.VarmorPolicy{ObjectMeta: meta.ObjectMeta{Name: name, Namespace: ns}, Spec: spec}
+			cluster := kind == "VarmorClusterPolicy"
+			if cluster {
+				ns, key = cfg.Namespace, name
+				obj = &v.VarmorClusterPolicy{ObjectMeta: meta.ObjectMeta{Name: name}, Spec: spec}
+			}
+			ap := &v.ArmorProfile{ObjectMeta: meta.ObjectMeta{Name: profile.GenerateArmorProfileName(ns, name, cluster), Namespace: ns}}
+			ap.Spec.Profile.Enforcer = spec.Policy.Enforcer
+			client := fake.NewSimpleClientset(obj, ap)
+			m := newPeriodicStatusTestManager(0, 0)
+			m.varmorInterface = client.CrdV1beta1()
+			m.desiredNumber = 1
+			m.statusUpdateCycle = time.Hour
+			m.policyStatuses[key] = it.PolicyStatus{SuccessedNumber: 1, NodeMessages: map[string]string{"node": string(v.ArmorProfileReady)}}
+			for _, exclusive := range []bool{true, false} {
+				m.bpfExclusiveMode = exclusive
+				reconcileTestStatus(m, key)
+				if cluster {
+					p, err := m.varmorInterface.VarmorClusterPolicies().Get(t.Context(), name, meta.GetOptions{})
+					require.NoError(t, err)
+					require.Equal(t, !exclusive, p.Status.Ready)
+				} else {
+					p, err := m.varmorInterface.VarmorPolicies(ns).Get(t.Context(), name, meta.GetOptions{})
+					require.NoError(t, err)
+					require.Equal(t, !exclusive, p.Status.Ready)
+				}
+			}
+		})
+	}
+}

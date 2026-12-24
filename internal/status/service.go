@@ -219,6 +219,7 @@ func NewStatusService(
 	authnInterface authnclientv1.AuthenticationV1Interface,
 	authzInterface authzclientv1.AuthorizationV1Interface,
 	statusUpdateCycle time.Duration,
+	bpfExclusiveMode bool,
 	metricsModule *metrics.MetricsModule,
 	log logr.Logger) (*StatusService, error) {
 
@@ -226,7 +227,7 @@ func NewStatusService(
 		return nil, fmt.Errorf("port is illegal")
 	}
 
-	statusManager := statusmanager.NewStatusManager(coreInterface, appsInterface, varmorInterface, statusUpdateCycle, debug, inContainer, metricsModule, log)
+	statusManager := statusmanager.NewStatusManager(coreInterface, appsInterface, varmorInterface, statusUpdateCycle, debug, inContainer, bpfExclusiveMode, metricsModule, log)
 
 	s := StatusService{
 		StatusManager: statusManager,
