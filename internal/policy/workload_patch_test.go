@@ -15,10 +15,16 @@
 package policy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -30,6 +36,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/kubernetes/fake"
+	appsclient "k8s.io/client-go/kubernetes/typed/apps/v1"
+	"k8s.io/client-go/rest"
 	ktesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 
@@ -138,7 +146,7 @@ func TestUpdateWorkloadAnnotationsAndEnv_Conflict(t *testing.T) {
 				return true, next, nil
 			})
 			target := varmor.Target{Kind: "Deployment", Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}
-			updateWorkloadAnnotationsAndEnv(client.AppsV1(), "", "Seccomp", varmor.EnhanceProtectMode, target, nil, "profile", AuditPolicyIdentity{}, false, logr.Discard())
+			updateWorkloadAnnotationsAndEnv(t.Context(), client.AppsV1(), "", "Seccomp", varmor.EnhanceProtectMode, target, nil, "profile", AuditPolicyIdentity{}, false, logr.Discard())
 			require.NotContains(t, target.Selector.MatchLabels, "enabled")
 			require.Equal(t, tc.want, writes)
 			require.Len(t, client.Actions(), 2+tc.want)
@@ -158,7 +166,7 @@ func TestUpdateWorkloadAnnotationsAndEnv_NoFallback(t *testing.T) {
 				}
 				return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), d.Name, errors.New("denied"))
 			})
-			updateWorkloadAnnotationsAndEnv(client.AppsV1(), d.Namespace, "BPF", varmor.EnhanceProtectMode, varmor.Target{Kind: "Deployment", Name: d.Name}, nil, "profile", AuditPolicyIdentity{}, false, logr.Discard())
+			updateWorkloadAnnotationsAndEnv(t.Context(), client.AppsV1(), d.Namespace, "BPF", varmor.EnhanceProtectMode, varmor.Target{Kind: "Deployment", Name: d.Name}, nil, "profile", AuditPolicyIdentity{}, false, logr.Discard())
 			actions := client.Actions()
 			if version == "31" || version == "32" {
 				require.Len(t, actions, 2)
@@ -255,5 +263,126 @@ func checkProfileLifecycle(t *testing.T, kind string, schema any, ga bool, which
 		require.Equal(t, "unconfined", tpl.Annotations[bpf])
 	} else {
 		require.NotContains(t, tpl.Annotations, bpf)
+	}
+}
+
+func TestUpdateWorkloadAnnotationsAndEnv_StaleListAfterAdd(t *testing.T) {
+	d := testDeployment()
+	client := fake.NewSimpleClientset(d)
+	// A resourceVersion=0 list can still return the pre-injection template.
+	// Cleanup would then compute an empty diff and never encounter a conflict.
+	client.PrependReactor("list", "deployments", func(a ktesting.Action) (bool, runtime.Object, error) {
+		if a.(ktesting.ListActionImpl).GetListOptions().ResourceVersion == "0" {
+			return true, &appsv1.DeploymentList{Items: []appsv1.Deployment{*d.DeepCopy()}}, nil
+		}
+		return false, nil, nil
+	})
+	for _, profile := range []string{"profile", ""} {
+		updateWorkloadAnnotationsAndEnv(t.Context(), client.AppsV1(), d.Namespace, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: "Deployment", Name: d.Name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
+		got, err := client.AppsV1().Deployments(d.Namespace).Get(t.Context(), d.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		sc := got.Spec.Template.Spec.Containers[0].SecurityContext
+		if profile == "" {
+			require.True(t, sc == nil || sc.SeccompProfile == nil, "cleanup skipped after successful injection")
+		} else {
+			require.NotNil(t, sc)
+			require.NotNil(t, sc.SeccompProfile)
+		}
+	}
+}
+
+func TestWorkloadUpdateExecutor_FailedPatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := testDeployment()
+		client := fake.NewSimpleClientset(d)
+		writes := 0
+		client.PrependReactor("patch", "deployments", func(a ktesting.Action) (bool, runtime.Object, error) {
+			writes++
+			if writes == 1 {
+				return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), d.Name, errors.New("denied"))
+			}
+			return false, nil, nil
+		})
+		e := newWorkloadUpdateExecutor(t.Context())
+		for _, profile := range []string{"old", "new"} {
+			e.submit("demo/policy", func(ctx context.Context) {
+				updateWorkloadAnnotationsAndEnv(ctx, client.AppsV1(), d.Namespace, "Seccomp", varmor.EnhanceProtectMode,
+					varmor.Target{Kind: "Deployment", Name: d.Name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
+			})
+		}
+		synctest.Wait()
+		require.Equal(t, 2, writes)
+		got, err := client.AppsV1().Deployments(d.Namespace).Get(t.Context(), d.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, "localhost/new", got.Spec.Template.Annotations["container.seccomp.security.beta.varmor.org/app"])
+	})
+}
+
+func TestUpdateWorkloadAnnotationsAndEnv_CancelDuringConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d := testDeployment()
+	other := d.DeepCopy()
+	other.Name = "other"
+	client := fake.NewSimpleClientset(d, other)
+	client.PrependReactor("patch", "deployments", func(a ktesting.Action) (bool, runtime.Object, error) {
+		cancel()
+		return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), d.Name, errors.New("stale"))
+	})
+	updateWorkloadAnnotationsAndEnv(ctx, client.AppsV1(), d.Namespace, "Seccomp", varmor.EnhanceProtectMode,
+		varmor.Target{Kind: "Deployment"}, nil, "profile", AuditPolicyIdentity{}, false, logr.Discard())
+	// Only the list and the first patch. No retry GET or patch of the next item.
+	require.Len(t, client.Actions(), 2)
+}
+
+type patchTransport func(*http.Request) (*http.Response, error)
+
+func (f patchTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestWorkloadUpdateExecutor_StalledRequest(t *testing.T) {
+	for _, stall := range []string{"list", "patch", "get"} {
+		t.Run(stall, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Keep the leader alive well beyond a single request's deadline.
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+				defer cancel()
+				var stalled bool
+				transport := patchTransport(func(req *http.Request) (*http.Response, error) {
+					op := "list"
+					if req.Method == http.MethodPatch {
+						op = "patch"
+					} else if strings.HasSuffix(req.URL.Path, "/web") {
+						op = "get"
+					}
+					if op == stall {
+						stalled = true
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					code := http.StatusOK
+					body := `{"items":[{"metadata":{"name":"web","namespace":"demo","resourceVersion":"1"},"spec":{"template":{"spec":{"containers":[{"name":"app"}]}}}}]}`
+					if op == "patch" {
+						code = http.StatusConflict
+						body = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Conflict","code":409}`
+					}
+					return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				apps, err := appsclient.NewForConfig(&rest.Config{Host: "https://test.invalid", Transport: transport})
+				require.NoError(t, err)
+				e := newWorkloadUpdateExecutor(ctx)
+				e.submit("demo/policy", func(ctx context.Context) {
+					updateWorkloadAnnotationsAndEnv(ctx, apps, "demo", "Seccomp", varmor.EnhanceProtectMode,
+						varmor.Target{Kind: "Deployment"}, nil, "profile", AuditPolicyIdentity{}, false, logr.Discard())
+				})
+				done := make(chan struct{})
+				e.submit("demo/policy", func(context.Context) { close(done) })
+				select {
+				case <-done:
+					require.True(t, stalled)
+				case <-ctx.Done():
+					t.Fatal("stalled request blocked the next update for the entire leadership term")
+				}
+			})
+		})
 	}
 }

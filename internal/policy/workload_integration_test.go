@@ -22,11 +22,14 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -40,11 +43,10 @@ import (
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
+	"github.com/bytedance/vArmor/internal/profile"
+	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
+	"github.com/bytedance/vArmor/pkg/client/clientset/versioned/fake"
 )
-
-type patchTransport func(*http.Request) (*http.Response, error)
-
-func (f patchTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // Use an explicitly selected disposable API server with PodLevelResources.
 // The unstructured client represents a newer workload writer.
@@ -71,6 +73,11 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 	ns, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workload-patch-"}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{})) })
+	for _, cluster := range []bool{false, true} {
+		t.Run(fmt.Sprintf("policy-recreation/cluster=%t", cluster), func(t *testing.T) {
+			checkPolicyRecreation(t, cfg, ns.Name, cluster)
+		})
+	}
 	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
 		t.Run(kind, func(t *testing.T) {
 			gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: strings.ToLower(kind) + "s"}
@@ -103,15 +110,6 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 				require.Equal(t, pullSecrets, refs)
 			}
 			checkBusinessFields(obj)
-			// The controller lists with resourceVersion=0. Wait for each fixture
-			// write to reach that cache so only the deliberate races yield 409.
-			waitForCache := func(version string) {
-				t.Helper()
-				require.Eventually(t, func() bool {
-					list, err := api.List(ctx, metav1.ListOptions{ResourceVersion: "0"})
-					return err == nil && len(list.Items) == 1 && list.Items[0].GetResourceVersion() == version
-				}, 5*time.Second, 10*time.Millisecond)
-			}
 			// Race the first PATCH with a business image update. Observe a real
 			// conflict rather than simulating resourceVersion checks in a fake client.
 			var codes []int
@@ -150,8 +148,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			controller, err := kubernetes.NewForConfig(controllerConfig)
 			require.NoError(t, err)
 			for _, profile := range []string{"test-profile", "test-profile", "", ""} {
-				waitForCache(obj.GetResourceVersion())
-				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
+				updateWorkloadAnnotationsAndEnv(ctx, controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, profile, AuditPolicyIdentity{}, false, logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
 				checkBusinessFields(obj)
@@ -187,8 +184,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 					enforcer = "BPFSeccompNetworkProxy"
 					proxy = &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"example.test"}}}
 				}
-				waitForCache(obj.GetResourceVersion())
-				updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, enforcer, varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name, Containers: []string{"app"}}, proxy, profile, AuditPolicyIdentity{}, profile != "", logr.Discard())
+				updateWorkloadAnnotationsAndEnv(ctx, controller.AppsV1(), ns.Name, enforcer, varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name, Containers: []string{"app"}}, proxy, profile, AuditPolicyIdentity{}, profile != "", logr.Discard())
 				obj, err = api.Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
 				checkBusinessFields(obj)
@@ -232,8 +228,7 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			// An identically named replacement must never receive the retry.
 			oldUID := obj.GetUID()
 			replaceOnPatch = true
-			waitForCache(obj.GetResourceVersion())
-			updateWorkloadAnnotationsAndEnv(controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, "test-profile", AuditPolicyIdentity{}, false, logr.Discard())
+			updateWorkloadAnnotationsAndEnv(ctx, controller.AppsV1(), ns.Name, "Seccomp", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Name: name}, nil, "test-profile", AuditPolicyIdentity{}, false, logr.Discard())
 			obj, err = api.Get(ctx, name, metav1.GetOptions{})
 			require.NoError(t, err)
 			require.NotEqual(t, oldUID, obj.GetUID())
@@ -243,4 +238,104 @@ func TestWorkloadPatch_APIServer(t *testing.T) {
 			require.False(t, found)
 		})
 	}
+}
+
+// Hold the first workload PATCH while the controller processes deletion and
+// same-name recreation. Only policy and ArmorProfile storage is simulated.
+func checkPolicyRecreation(t *testing.T, cfg *rest.Config, ns string, cluster bool) {
+	old := varmorconfig.NetworkProxyEnforcerEnabled
+	varmorconfig.NetworkProxyEnforcerEnabled = false
+	t.Cleanup(func() { varmorconfig.NetworkProxyEnforcerEnabled = old })
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	var patches atomic.Int32
+	conf := rest.CopyConfig(cfg)
+	conf.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+		return patchTransport(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPatch && patches.Add(1) == 1 {
+				close(started)
+				select {
+				case <-release:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			return rt.RoundTrip(req)
+		})
+	})
+	kube, err := kubernetes.NewForConfig(conf)
+	require.NoError(t, err)
+	deployments := kube.AppsV1().Deployments(ns)
+	labels := map[string]string{"app": "recreate"}
+	d, err := deployments.Create(ctx, &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "recreate-"},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "demo:1"}}},
+			},
+		},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, deployments.Delete(context.Background(), d.Name, metav1.DeleteOptions{})) })
+
+	client := fake.NewSimpleClientset()
+	cr := client.CrdV1beta1()
+	manager := &statusmanager.StatusManager{DeleteCh: make(chan string, 1)}
+	updates := newWorkloadUpdateExecutor(ctx)
+	const name = "recreate"
+	key, apNS, policyNS, resource := ns+"/"+name, ns, ns, "varmorpolicies"
+	var reconcile func(string) error
+	if cluster {
+		key, apNS, policyNS, resource = name, varmorconfig.Namespace, "", "varmorclusterpolicies"
+		c := ClusterPolicyController{kubeClient: kube, varmorInterface: cr, statusManager: manager,
+			egressCacheMutex: &sync.RWMutex{}, restartExistWorkloads: true, workloadUpdates: updates}
+		reconcile = c.syncClusterPolicy
+	} else {
+		c := PolicyController{kubeClient: kube, varmorInterface: cr, statusManager: manager,
+			egressCacheMutex: &sync.RWMutex{}, restartExistWorkloads: true, workloadUpdates: updates}
+		reconcile = c.syncPolicy
+	}
+	add := func(uid types.UID, mode varmor.VarmorPolicyMode) {
+		t.Helper()
+		meta := metav1.ObjectMeta{Name: name, Namespace: policyNS, UID: uid}
+		spec := varmor.VarmorPolicySpec{
+			Target:                  varmor.Target{Kind: "Deployment", Name: d.Name},
+			UpdateExistingWorkloads: true,
+			Policy:                  varmor.Policy{Enforcer: "Seccomp", Mode: mode},
+		}
+		if cluster {
+			require.NoError(t, client.Tracker().Add(&varmor.VarmorClusterPolicy{ObjectMeta: meta, Spec: spec}))
+		} else {
+			require.NoError(t, client.Tracker().Add(&varmor.VarmorPolicy{ObjectMeta: meta, Spec: spec}))
+		}
+		require.NoError(t, reconcile(key))
+	}
+	add("first", varmor.AlwaysAllowMode)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first PATCH never started")
+	}
+	require.NoError(t, client.Tracker().Delete(varmor.SchemeGroupVersion.WithResource(resource), policyNS, name))
+	require.NoError(t, reconcile(key))
+	require.NoError(t, cr.ArmorProfiles(apNS).Delete(ctx, profile.GenerateArmorProfileName(apNS, name, cluster), metav1.DeleteOptions{}))
+	add("second", varmor.RuntimeDefaultMode)
+	done := make(chan struct{})
+	updates.submit(key, func(context.Context) { close(done) })
+	close(release)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("workload updates did not finish")
+	}
+	require.EqualValues(t, 3, patches.Load())
+	got, err := deployments.Get(ctx, d.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	sc := got.Spec.Template.Spec.Containers[0].SecurityContext
+	require.NotNil(t, sc)
+	require.NotNil(t, sc.SeccompProfile)
+	require.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, sc.SeccompProfile.Type)
 }

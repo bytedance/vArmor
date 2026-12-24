@@ -607,8 +607,8 @@ func main() {
 			// Only the leader validates the CA Cert periodically and updates manager when the rootCA is changed or expired.
 			go certManager.Run(stopCh)
 			// Only the leader runs as the VarmorClusterPolicy & VarmorPolicy controller.
-			go clusterPolicyCtrl.Run(1, stopCh)
-			go policyCtrl.Run(1, stopCh)
+			go clusterPolicyCtrl.Run(ctx, 1)
+			go policyCtrl.Run(ctx, 1)
 			if proxyPropagator != nil {
 				go proxyPropagator.Run(stopCh)
 			}

@@ -64,6 +64,7 @@ type PolicyController struct {
 	statusManager              *statusmanager.StatusManager
 	egressCache                map[string]varmortypes.EgressInfo
 	egressCacheMutex           *sync.RWMutex
+	workloadUpdates            *workloadUpdateExecutor
 	restartExistWorkloads      bool
 	enableBehaviorModeling     bool
 	enableServiceEgressControl bool
@@ -183,14 +184,8 @@ func (c *PolicyController) handleDeleteVarmorPolicy(namespace, name string) erro
 		if c.restartExistWorkloads && ap.Spec.UpdateExistingWorkloads {
 			// This will trigger the rolling upgrade of the target workload
 			logger.Info("delete annotations of target workloads to trigger a rolling upgrade asynchronously")
-			go updateWorkloadAnnotationsAndEnv(
-				c.kubeClient.AppsV1(),
-				namespace,
-				ap.Spec.Profile.Enforcer,
-				"",
-				ap.Spec.Target,
-				nil,
-				"", AuditPolicyIdentity{}, false, logger)
+			c.workloadUpdates.submitDelete(c.kubeClient.AppsV1(), namespace, name,
+				ap.Spec.Profile.Enforcer, ap.Spec.Target, logger)
 		}
 
 		logger.Info("remove the ArmorProfile's finalizers")
@@ -303,17 +298,8 @@ func (c *PolicyController) handleAddVarmorPolicy(vp *varmor.VarmorPolicy, profil
 	if c.restartExistWorkloads && vp.Spec.UpdateExistingWorkloads {
 		// This will trigger the rolling upgrade of the target workload.
 		logger.Info("add annotations to target workloads to trigger a rolling upgrade asynchronously")
-		go updateWorkloadAnnotationsAndEnv(
-			c.kubeClient.AppsV1(),
-			vp.Namespace,
-			vp.Spec.Policy.Enforcer,
-			vp.Spec.Policy.Mode,
-			vp.Spec.Target,
-			vp.Spec.Policy.NetworkProxyConfig,
-			ap.Name,
-			AuditPolicyIdentity{Kind: "VarmorPolicy", Name: vp.Name, Namespace: vp.Namespace},
-			c.bpfExclusiveMode,
-			logger)
+		id := AuditPolicyIdentity{Kind: "VarmorPolicy", Name: vp.Name, Namespace: vp.Namespace}
+		c.workloadUpdates.submitAdd(c.kubeClient.AppsV1(), id, &vp.Spec, ap.Name, c.bpfExclusiveMode, logger)
 	}
 
 	// Keep the controller's error visible throughout retries, including a retry of the same generation.
@@ -579,7 +565,9 @@ func (c *PolicyController) worker() {
 }
 
 // Run begins watching and syncing.
-func (c *PolicyController) Run(workers int, stopCh <-chan struct{}) {
+func (c *PolicyController) Run(ctx context.Context, workers int) {
+	stopCh := ctx.Done()
+	c.workloadUpdates = newWorkloadUpdateExecutor(ctx)
 	logger := c.log
 	logger.Info("starting")
 

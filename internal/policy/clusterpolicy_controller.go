@@ -58,6 +58,7 @@ type ClusterPolicyController struct {
 	statusManager              *statusmanager.StatusManager
 	egressCache                map[string]varmortypes.EgressInfo
 	egressCacheMutex           *sync.RWMutex
+	workloadUpdates            *workloadUpdateExecutor
 	restartExistWorkloads      bool
 	enableBehaviorModeling     bool
 	enableServiceEgressControl bool
@@ -192,14 +193,8 @@ func (c *ClusterPolicyController) handleDeleteVarmorClusterPolicy(name string) e
 		if c.restartExistWorkloads && ap.Spec.UpdateExistingWorkloads {
 			// This will trigger the rolling upgrade of the target workloads
 			logger.Info("delete annotations of target workloads to trigger a rolling upgrade asynchronously")
-			go updateWorkloadAnnotationsAndEnv(
-				c.kubeClient.AppsV1(),
-				metav1.NamespaceAll,
-				ap.Spec.Profile.Enforcer,
-				"",
-				ap.Spec.Target,
-				nil,
-				"", AuditPolicyIdentity{}, false, logger)
+			c.workloadUpdates.submitDelete(c.kubeClient.AppsV1(), metav1.NamespaceAll, name,
+				ap.Spec.Profile.Enforcer, ap.Spec.Target, logger)
 		}
 
 		logger.Info("remove the ArmorProfile's finalizers")
@@ -320,17 +315,8 @@ func (c *ClusterPolicyController) handleAddVarmorClusterPolicy(vcp *varmor.Varmo
 	if c.restartExistWorkloads && vcp.Spec.UpdateExistingWorkloads {
 		// This will trigger the rolling upgrade of the target workloads
 		logger.Info("add annotations to target workloads to trigger a rolling upgrade asynchronously")
-		go updateWorkloadAnnotationsAndEnv(
-			c.kubeClient.AppsV1(),
-			metav1.NamespaceAll,
-			vcp.Spec.Policy.Enforcer,
-			vcp.Spec.Policy.Mode,
-			vcp.Spec.Target,
-			vcp.Spec.Policy.NetworkProxyConfig,
-			ap.Name,
-			AuditPolicyIdentity{Kind: "VarmorClusterPolicy", Name: vcp.Name},
-			c.bpfExclusiveMode,
-			logger)
+		id := AuditPolicyIdentity{Kind: "VarmorClusterPolicy", Name: vcp.Name}
+		c.workloadUpdates.submitAdd(c.kubeClient.AppsV1(), id, &vcp.Spec, ap.Name, c.bpfExclusiveMode, logger)
 	}
 
 	// Keep the controller's error visible throughout retries, including a retry of the same generation.
@@ -605,7 +591,9 @@ func (c *ClusterPolicyController) worker() {
 }
 
 // Run begins watching and syncing.
-func (c *ClusterPolicyController) Run(workers int, stopCh <-chan struct{}) {
+func (c *ClusterPolicyController) Run(ctx context.Context, workers int) {
+	stopCh := ctx.Done()
+	c.workloadUpdates = newWorkloadUpdateExecutor(ctx)
 	logger := c.log
 	logger.Info("starting")
 
