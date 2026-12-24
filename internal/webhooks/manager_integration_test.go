@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"sync/atomic"
@@ -41,7 +42,8 @@ import (
 )
 
 // Use a disposable local API server that can reach the test's loopback listener.
-func TestManagerUpdate_APIServer(t *testing.T) {
+func admissionTestClient(t *testing.T) (*rest.Config, *kubernetes.Clientset, *corev1.Namespace) {
+	t.Helper()
 	path := os.Getenv("VARMOR_TEST_KUBECONFIG")
 	require.NotEmpty(t, path, "set VARMOR_TEST_KUBECONFIG to a disposable local cluster's kubeconfig")
 	cfg, err := clientcmd.BuildConfigFromFlags("", path)
@@ -53,14 +55,13 @@ func TestManagerUpdate_APIServer(t *testing.T) {
 	ns, err := namespaces.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "manager-update-"}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, namespaces.Delete(ctx, ns.Name, metav1.DeleteOptions{})) })
-	ws := managerTestServer("Deployment", ns.Name)
-	var managerCalls atomic.Int32
-	srv := httptest.NewTLSServer(ws.handlerFunc(func(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
-		if req.UserInfo.Username == ws.managerUsername {
-			managerCalls.Add(1)
-		}
-		return ws.resourceMutation(req)
-	}))
+	return cfg, admin, ns
+}
+
+func installTestWebhook(t *testing.T, admin *kubernetes.Clientset, namespace string, handler http.Handler, operations []registration.OperationType, resources ...string) {
+	t.Helper()
+	ctx := context.Background()
+	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
 	none := registration.SideEffectClassNone
 	hooks := admin.AdmissionregistrationV1().MutatingWebhookConfigurations()
@@ -68,14 +69,28 @@ func TestManagerUpdate_APIServer(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "manager-update-"},
 		Webhooks: []registration.MutatingWebhook{{
 			Name: "manager-update.example.test", AdmissionReviewVersions: []string{"v1"}, SideEffects: &none,
-			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns.Name}},
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": namespace}},
 			ClientConfig:      registration.WebhookClientConfig{URL: &srv.URL, CABundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})},
-			Rules: []registration.RuleWithOperations{{Operations: []registration.OperationType{registration.Update},
-				Rule: registration.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"deployments"}}}},
+			Rules: []registration.RuleWithOperations{{Operations: operations,
+				Rule: registration.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: resources}}},
 		}},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, hooks.Delete(ctx, hook.Name, metav1.DeleteOptions{})) })
+}
+
+func TestManagerUpdate_APIServer(t *testing.T) {
+	cfg, admin, ns := admissionTestClient(t)
+	ctx := context.Background()
+	ws := managerTestServer("Deployment", ns.Name)
+	var managerCalls atomic.Int32
+	handler := ws.handlerFunc(func(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
+		if req.UserInfo.Username == ws.managerUsername {
+			managerCalls.Add(1)
+		}
+		return ws.resourceMutation(req)
+	})
+	installTestWebhook(t, admin, ns.Name, handler, []registration.OperationType{registration.Update}, "deployments")
 	role, err := admin.RbacV1().Roles(ns.Name).Create(ctx, &rbacv1.Role{
 		ObjectMeta: metav1.ObjectMeta{Name: "patcher"},
 		Rules:      []rbacv1.PolicyRule{{Verbs: []string{"patch"}, APIGroups: []string{"apps"}, Resources: []string{"deployments"}}},

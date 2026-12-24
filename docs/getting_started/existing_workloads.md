@@ -27,7 +27,7 @@ The controller takes over the following entries when injecting the corresponding
 | MITM | Volumes `varmor-network-proxy-mitm-tls` and `varmor-network-proxy-mitm-ca-bundle`, read-only mount at `/etc/varmor/ca-bundle` |
 | MITM trust | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` |
 
-MITM replaces existing variables in place, including `valueFrom`, with `/etc/varmor/ca-bundle/ca-certificates.crt`. Check that your application still trusts the certificates it needs. Cleanup requires evidence of the proxy, CA volume and matching mount. It removes only literal values still pointing to this file, including identical pre-existing values. Resolve any historical duplicate variable names before rollout.
+When injecting MITM, the controller replaces existing variables in place, including `valueFrom`, with `/etc/varmor/ca-bundle/ca-certificates.crt`. Check that your application still trusts the certificates it needs. Cleanup requires evidence of the proxy, CA volume and matching mount. It removes only literal values still pointing to this file, including identical pre-existing values. Resolve any historical duplicate variable names before rollout.
 
 The controller skips the entire workload and logs a conflict if another mount or device would gain access to a reserved volume or lose its backing volume. Resolve the reference and verify the template manually. Asynchronous failures have no automatic catch-up.
 
@@ -42,6 +42,16 @@ The chart reads the manager Pod's namespace and account through the Downward API
 
 On CREATE and UPDATE of these three workloads, the webhook applies AppArmor, BPF or Seccomp alongside NetworkProxy only to targeted application containers. It skips the injected `varmor-network-proxy` sidecar even when another webhook changes the object and the API server calls vArmor again during the same CREATE request.
 
-When the policy exists first, admission may keep an application's own CA variables. Check MITM trust in both creation orders. Pod and custom resource admission are unchanged.
+### Switching NetworkProxy MITM on and off
+
+When a matching workload is created or updated, the webhook uses its current policy cache. Even an update to top-level metadata alone can change the Pod template and trigger a rollout. Editing the policy alone does not trigger this update.
+
+- Enabling MITM adds the TLS volume and mount for the proxy and a separate public CA bundle for targeted applications. The webhook preserves existing trust variables, including `valueFrom`, and skips applications already using the CA mount path for another volume. Verify application trust in both creation orders.
+- When switching modes on an existing proxy, the webhook preserves the proxy’s CPU or memory settings if the Pod sets a request or limit for that resource. Check that the budget is sufficient for MITM.
+- Disabling MITM keeps the proxy. The webhook removes its MITM volumes and mounts and removes trust variables on mounted applications only if they still point directly to the injected CA file. Identical pre-existing values cannot be distinguished.
+- Set `pod.networkproxy.security.beta.varmor.org: unconfined` on the Pod template to pause NetworkProxy changes. The injected proxy stays in place.
+- Remove that annotation to resume management. On an update to a matching Deployment, StatefulSet or DaemonSet, the webhook verifies the retained proxy against the current profile, restores `localhost/<profile>` and applies the current MITM settings. This also applies if you remove the profile annotation directly.
+- If the marker stays absent, check that a targeted application and the proxy init container are present. Verify the Envoy bootstrap argument, the read-only `/etc/envoy` mount and the profile Secret’s projected configuration files. Resolve any conflicting volume references, update the workload again and check the stored template.
+- If a renamed application no longer matches `target.containers` while another target remains, the webhook removes the former target’s injected CA mount and matching trust variables. It preserves custom trust values.
 
 Before rolling back to a manager that writes full objects, consider disabling `restartExistWorkloads.enabled` if workloads use newer fields. Check and apply missed changes manually. Rollback cannot recover lost fields.

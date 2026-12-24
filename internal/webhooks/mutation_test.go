@@ -63,7 +63,7 @@ func TestBuildNativePatch_BPFExclusiveGA_SeccompKeepsUnconfined(t *testing.T) {
 			}
 			target := varmor.Target{Kind: "Deployment", Name: "bpf-seccomp"}
 
-			patch, err := buildNativePatch(deploy, false, "BPFSeccomp", mode, target, nil,
+			patch, err := buildNativePatch(deploy, nil, "BPFSeccomp", mode, target, nil,
 				"varmor-test-ns-bpf", varmorpolicy.AuditPolicyIdentity{}, true, true)
 			assert.NilError(t, err)
 			assert.Assert(t, strings.Count(patch, `"op": "add", "path": "/spec/template/spec/containers/0/securityContext"`) == 1,
@@ -1243,7 +1243,7 @@ func Test_buildPatch(t *testing.T) {
 				assert.NilError(t, err)
 
 				deploy := obj.(*appsv1.Deployment)
-				patch, err := buildNativePatch(deploy, false, tc.enforcer, tc.mode, target, nil, profileName, varmorpolicy.AuditPolicyIdentity{}, tc.bpfExclusiveMode, tc.apparmorGA)
+				patch, err := buildNativePatch(deploy, nil, tc.enforcer, tc.mode, target, nil, profileName, varmorpolicy.AuditPolicyIdentity{}, tc.bpfExclusiveMode, tc.apparmorGA)
 				if err != nil {
 					assert.Assert(t, err != nil)
 				}
@@ -1259,7 +1259,7 @@ func Test_buildPatch(t *testing.T) {
 				assert.NilError(t, err)
 
 				pod := obj.(*corev1.Pod)
-				patch, err := buildNativePatch(pod, false, tc.enforcer, tc.mode, target, nil, profileName, varmorpolicy.AuditPolicyIdentity{}, tc.bpfExclusiveMode, tc.apparmorGA)
+				patch, err := buildNativePatch(pod, nil, tc.enforcer, tc.mode, target, nil, profileName, varmorpolicy.AuditPolicyIdentity{}, tc.bpfExclusiveMode, tc.apparmorGA)
 				if err != nil {
 					assert.Assert(t, err != nil)
 				}
@@ -1296,7 +1296,7 @@ func TestBuildNativePatch_NetworkProxyTargetContainersGate(t *testing.T) {
 	t.Run("no listed container present gets no sidecar", func(t *testing.T) {
 		deploy := newDeploy()
 		target := varmor.Target{Kind: "Deployment", Name: "np-target", Containers: []string{"api"}}
-		patch, err := buildNativePatch(deploy, false, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+		patch, err := buildNativePatch(deploy, nil, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
 		assert.NilError(t, err)
 		assert.Assert(t, !strings.Contains(patch, "/spec/containers"), "no sidecar may be appended: %s", patch)
@@ -1308,7 +1308,7 @@ func TestBuildNativePatch_NetworkProxyTargetContainersGate(t *testing.T) {
 	t.Run("one listed container injects the whole pod", func(t *testing.T) {
 		deploy := newDeploy()
 		target := varmor.Target{Kind: "Deployment", Name: "np-target", Containers: []string{"web"}}
-		patch, err := buildNativePatch(deploy, false, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+		patch, err := buildNativePatch(deploy, nil, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
 		assert.NilError(t, err)
 		assert.Assert(t, patch != "", "template with a listed container must be injected")
@@ -1323,7 +1323,7 @@ func TestBuildNativePatch_NetworkProxyTargetContainersGate(t *testing.T) {
 	t.Run("empty target list keeps all-containers behavior", func(t *testing.T) {
 		deploy := newDeploy()
 		target := varmor.Target{Kind: "Deployment", Name: "np-target"}
-		patch, err := buildNativePatch(deploy, false, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+		patch, err := buildNativePatch(deploy, nil, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
 		assert.NilError(t, err)
 		assert.Assert(t, patch != "", "empty target.containers must target every container")
@@ -1336,7 +1336,7 @@ func TestBuildNativePatch_NetworkProxyTargetContainersGate(t *testing.T) {
 			{Name: "varmor-network-proxy-init", Image: "demo:init"},
 		}
 		target := varmor.Target{Kind: "Deployment", Name: "np-target", Containers: []string{"varmor-network-proxy-init"}}
-		patch, err := buildNativePatch(deploy, false, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
+		patch, err := buildNativePatch(deploy, nil, "NetworkProxy", varmor.EnhanceProtectMode, target, nil,
 			"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
 		assert.NilError(t, err)
 		assert.Assert(t, !strings.Contains(patch, "/spec/containers/-"), "reserved names must not trigger injection: %s", patch)
@@ -1358,7 +1358,7 @@ func TestBuildNativePatch_NetworkProxyMITMSkipsReservedInitName(t *testing.T) {
 		},
 	}
 	mitmConfig := &varmor.NetworkProxyConfig{MITM: &varmor.MITMConfig{Domains: []string{"example.test"}}}
-	patch, err := buildNativePatch(deploy, false, "NetworkProxy", varmor.EnhanceProtectMode,
+	patch, err := buildNativePatch(deploy, nil, "NetworkProxy", varmor.EnhanceProtectMode,
 		varmor.Target{Kind: "Deployment", Name: "np-mitm-reserved"}, mitmConfig,
 		"varmor-test-ns-np", varmorpolicy.AuditPolicyIdentity{}, false, true)
 	assert.NilError(t, err)

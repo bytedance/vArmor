@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -82,6 +84,147 @@ func TestResourceMutation_ExistingProxySidecar(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestResourceMutation_RetainedProxyAfterOptOut(t *testing.T) {
+	prev := varmorconfig.AppArmorGA
+	varmorconfig.AppArmorGA = true
+	t.Cleanup(func() { varmorconfig.AppArmorGA = prev })
+	for _, enforcer := range []string{"Seccomp", "AppArmor", "BPF"} {
+		for _, mitm := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/MITM=%t", enforcer, mitm), func(t *testing.T) {
+				ws := managerTestServer("Deployment", "business")
+				const key = "business/test"
+				ws.policyCacher.PolicyEnforcer[key] = enforcer + "NetworkProxy"
+				ws.policyCacher.PolicyMode = map[string]varmor.VarmorPolicyMode{key: varmor.EnhanceProtectMode}
+				if mitm {
+					ws.policyCacher.PolicyProxyConfig = map[string]*varmor.NetworkProxyConfig{key: mitmConfig()}
+				}
+				req := &admissionv1.AdmissionRequest{
+					Name: "demo", Namespace: "business", Operation: admissionv1.Create,
+					Kind:     metav1.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"},
+					Resource: metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+					Object:   runtime.RawExtension{Raw: []byte(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"template":{"metadata":{},"spec":{"containers":[{"name":"app","image":"demo:1"}]}}}}`)},
+				}
+				create := ws.resourceMutation(req)
+				require.True(t, create.Allowed)
+				original := applyNativePatch(t, json.RawMessage(req.Object.Raw), string(create.Patch))
+				var d appsv1.Deployment
+				require.NoError(t, json.Unmarshal(original, &d))
+				require.Len(t, d.Spec.Template.Spec.Containers, 2)
+				require.Equal(t, sidecarName, d.Spec.Template.Spec.Containers[1].Name)
+				require.Equal(t, mitm, len(d.Spec.Template.Spec.Containers[0].VolumeMounts) > 0)
+				managed := d.Spec.Template.DeepCopy()
+				d.Spec.Template.Annotations[proxyMarker] = "unconfined"
+				req.Operation = admissionv1.Update
+				req.OldObject.Raw = original
+				// Repeat each update with the admitted object as the next input.
+				// Restoring the marker must leave all application profiles intact
+				// without applying them to the retained proxy.
+				checkUpdates := func(want *corev1.PodTemplateSpec) {
+					t.Helper()
+					raw, err := json.Marshal(&d)
+					require.NoError(t, err)
+					req.Object.Raw = raw
+					for range 2 {
+						response := ws.resourceMutation(req)
+						require.True(t, response.Allowed)
+						patch := string(response.Patch)
+						require.Contains(t, patch, "container."+strings.ToLower(enforcer)+".security.beta.varmor.org~1app")
+						updated := applyNativePatch(t, json.RawMessage(req.Object.Raw), patch)
+						var got appsv1.Deployment
+						require.NoError(t, json.Unmarshal(updated, &got))
+						require.Equal(t, *want, got.Spec.Template)
+						req.OldObject.Raw, req.Object.Raw = updated, updated
+					}
+				}
+				checkUpdates(&d.Spec.Template)
+				delete(d.Spec.Template.Annotations, proxyMarker)
+				checkUpdates(managed)
+			})
+		}
+	}
+}
+
+func TestBuildNativePatch_ProxyLookalike(t *testing.T) {
+	req := &admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update,
+		Resource:  metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+	}
+	for name, change := range map[string]func(*appsv1.Deployment){
+		"other profile": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Volumes[0].Secret.SecretName = "other"
+		},
+		"other mount path": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[1].VolumeMounts[0].MountPath = "/other"
+		},
+		"unrelated command": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[1].Args = []string{"serve"}
+		},
+		"other projected files": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Volumes[0].Secret.Items = []corev1.KeyToPath{{Key: "app.yaml", Path: "app.yaml"}}
+		},
+		"subpath expression": func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[1].VolumeMounts[0].SubPathExpr = "$(CONFIG)"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := mutateProxy(t, plainDeployment(), nil)
+			d.Spec.Template.Annotations[proxyMarker] = "unconfined"
+			change(d)
+			checkApplication := func() {
+				t.Helper()
+				raw, err := json.Marshal(d)
+				require.NoError(t, err)
+				req.Object.Raw = raw
+				patch, err := buildNativePatch(d, req, "SeccompNetworkProxy", varmor.EnhanceProtectMode,
+					varmor.Target{Kind: "Deployment"}, nil, "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
+				require.NoError(t, err)
+				require.Contains(t, patch, "container.seccomp.security.beta.varmor.org~1varmor-network-proxy")
+				require.NotContains(t, patch, proxyMarker)
+			}
+			checkApplication()
+			delete(d.Spec.Template.Annotations, proxyMarker)
+			checkApplication()
+			d.Spec.Template.Annotations[proxyMarker] = "localhost/profile"
+			checkApplication()
+		})
+	}
+}
+
+func TestBuildNativePatch_SkipProxyWithoutTakingOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker string
+		op           admissionv1.Operation
+	}{
+		{"reinvoked create without marker", "", admissionv1.Create},
+		{"owned by another policy", "localhost/other", admissionv1.Update},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := mutateProxy(t, plainDeployment(), nil)
+			d.Spec.Template.Annotations = nil
+			if tc.marker != "" {
+				d.Spec.Template.Annotations = map[string]string{proxyMarker: tc.marker}
+				d.Spec.Template.Spec.Volumes[0].Secret.SecretName = "other"
+			}
+			req := &admissionv1.AdmissionRequest{
+				Operation: tc.op,
+				Resource:  metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+			}
+			raw, err := json.Marshal(d)
+			require.NoError(t, err)
+			req.Object.Raw = raw
+			patch, err := buildNativePatch(d, req, "SeccompNetworkProxy", varmor.EnhanceProtectMode,
+				varmor.Target{Kind: "Deployment"}, mitmConfig(), "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
+			require.NoError(t, err)
+			var got appsv1.Deployment
+			require.NoError(t, json.Unmarshal(applyNativePatch(t, d, patch), &got))
+			require.Equal(t, tc.marker, got.Spec.Template.Annotations[proxyMarker])
+			require.NotNil(t, got.Spec.Template.Spec.Containers[0].SecurityContext.SeccompProfile)
+			require.Equal(t, d.Spec.Template.Spec.Containers[1], got.Spec.Template.Spec.Containers[1])
+			require.Equal(t, d.Spec.Template.Spec.Volumes, got.Spec.Template.Spec.Volumes)
+		})
 	}
 }
 

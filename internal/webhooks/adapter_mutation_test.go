@@ -382,7 +382,7 @@ func TestDeserializeWorkload_NativeKindsDecodeTyped(t *testing.T) {
 	obj, err := ws.deserializeWorkload(unknown)
 	assert.Assert(t, obj == nil)
 	assert.ErrorContains(t, err, "unsupported kind")
-	_, err = buildNativePatch(nil, false, "AppArmor", varmor.EnhanceProtectMode, varmor.Target{Kind: "Job"},
+	_, err = buildNativePatch(nil, nil, "AppArmor", varmor.EnhanceProtectMode, varmor.Target{Kind: "Job"},
 		nil, "demo", varmorpolicy.AuditPolicyIdentity{}, false, false)
 	assert.ErrorContains(t, err, `unsupported workload kind "Job"`)
 }
@@ -432,7 +432,7 @@ func TestBuildNativePatch_TypedKindsProduceIdenticalTemplatePatch(t *testing.T) 
 				// the decoded object and dispatches on target.Kind.
 				for _, obj := range []runtime.Object{deploy, stateful, daemon, pod} {
 					target := varmor.Target{Kind: obj.GetObjectKind().GroupVersionKind().Kind, Name: "demo"}
-					patch, err := buildNativePatch(obj, false, enforcer, varmor.RuntimeDefaultMode, target, nil, "varmor-test-demo", varmorpolicy.AuditPolicyIdentity{}, false, ga)
+					patch, err := buildNativePatch(obj, nil, enforcer, varmor.RuntimeDefaultMode, target, nil, "varmor-test-demo", varmorpolicy.AuditPolicyIdentity{}, false, ga)
 					assert.NilError(t, err)
 					assert.Assert(t, patch != "", "expected a non-empty patch for %s/%s", enforcer, target.Kind)
 					if strings.Contains(patch, "1mutatedAt") {

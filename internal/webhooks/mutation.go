@@ -116,10 +116,9 @@ func (ws *WebhookServer) matchAndPatchNative(
 		return nil
 	}
 
-	appsWorkload := isAppsWorkload(request) && (request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
 	if target.Name != "" && target.Name == m.GetName() {
 		logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-		patch, err := buildNativePatch(obj, appsWorkload, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+		patch, err := buildNativePatch(obj, request, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 		if err != nil {
 			logger.Error(err, "ws.buildNativePatch()")
 			return nil
@@ -133,7 +132,7 @@ func (ws *WebhookServer) matchAndPatchNative(
 		}
 		if selector.Matches(labels.Set(m.GetLabels())) {
 			logger.Info("mutating resource", "resource kind", request.Kind.Kind, "resource namespace", request.Namespace, "resource name", request.Name, "profile", apName)
-			patch, err := buildNativePatch(obj, appsWorkload, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
+			patch, err := buildNativePatch(obj, request, entry.Enforcer, entry.Mode, target, entry.ProxyConfig, apName, policyIdentity, ws.bpfExclusiveMode, varmorconfig.AppArmorGA)
 			if err != nil {
 				logger.Error(err, "ws.buildNativePatch()")
 				return nil
@@ -180,7 +179,7 @@ func (ws *WebhookServer) deserializeWorkload(request *admissionv1.AdmissionReque
 // annotation prelude and its single pod-template location, including the
 // template-level annotations map ensure, after which the actual
 // per-container injection is delegated to the shared buildPodTemplatePatch.
-func buildNativePatch(obj interface{}, appsWorkload bool, enforcer string,
+func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, enforcer string,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) (patch string, err error) {
 
@@ -208,15 +207,55 @@ func buildNativePatch(obj interface{}, appsWorkload bool, enforcer string,
 		return "", fmt.Errorf("unsupported workload kind %q", target.Kind)
 	}
 
-	// A reinvoked CREATE or a later UPDATE can already contain the proxy.
-	// Keep application profiles off it while processing other containers.
-	skipProxySidecar := appsWorkload && e&varmortypes.NetworkProxy != 0 &&
-		strings.HasPrefix(ref.Template.Annotations["pod.networkproxy.security.beta.varmor.org"], "localhost/")
+	// Removing the marker on a workload UPDATE resumes management of a
+	// retained proxy. An explicit opt-out still blocks all proxy changes.
+	marker, marked := ref.Template.Annotations[proxyMarker]
+	hasNetworkProxy := e&varmortypes.NetworkProxy != 0
+	appsAdmission := request != nil && isAppsWorkload(request) &&
+		(request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
+	// A marker alone must not exempt a same-named application. A real
+	// proxy owned by another profile is still excluded from app patches.
+	owner, managed := strings.CutPrefix(marker, "localhost/")
+	if !managed {
+		owner = profileName
+	}
+	skipProxySidecar := hasNetworkProxy && appsAdmission && proxySidecarIndex(&ref.Template.Spec, owner) >= 0
+	restoreProxy := skipProxySidecar && !marked && request.Operation == admissionv1.Update
+	managedProxy := hasNetworkProxy && marker == "localhost/"+profileName
+
+	// StatefulSet claims shadow same-named template volumes when Pods are
+	// created. Never attach proxy mounts to a claim or clean up its mounts.
+	if sts, ok := obj.(*appsv1.StatefulSet); ok && hasNetworkProxy && len(sts.Spec.VolumeClaimTemplates) > 0 {
+		tpl := ref.Template
+		microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
+		// Existing proxies may need MITM cleanup even when it is now disabled.
+		checkMITM := managedProxy || restoreProxy || proxyMITMEnabled(networkProxyConfig)
+		for _, claim := range sts.Spec.VolumeClaimTemplates {
+			if proxyVolumeReserved(claim.Name, checkMITM, microVM) {
+				e &^= varmortypes.NetworkProxy
+				break
+			}
+		}
+	}
+
+	// The typed client predates Pod-level resources. Read the original
+	// template only when an existing proxy might switch resource tiers.
+	tpl := mutationTemplate{PodTemplateRef: ref, restoreProxy: restoreProxy}
+	if (managedProxy || restoreProxy) && request != nil {
+		var raw map[string]any
+		if err := json.Unmarshal(request.Object.Raw, &raw); err != nil {
+			return "", err
+		}
+		tpl.raw, err = templateAtPointer(raw, ref.Path)
+		if err != nil {
+			return "", err
+		}
+	}
 
 	// Build the injection first. When there is none (no targeted container, or
 	// every container opted out), leave the object untouched instead of emitting
 	// a metadata-only patch that would count as a mutation.
-	injection := buildPodTemplatePatch(ref, skipProxySidecar, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
+	injection := buildPodTemplatePatch(tpl, skipProxySidecar, e, mode, target, networkProxyConfig, profileName, id, bpfExclusiveMode, appArmorGA)
 	if injection == "" {
 		return "", nil
 	}
@@ -247,6 +286,12 @@ func finalizePatch(jsonPatch string) string {
 	return "[" + jsonPatch[:len(jsonPatch)-1] + "]"
 }
 
+type mutationTemplate struct {
+	workload.PodTemplateRef
+	raw          map[string]any
+	restoreProxy bool
+}
+
 // buildPodTemplatePatch renders the per-container injection operations
 // (NetworkProxy, BPF, AppArmor, Seccomp) for a single pod template located at
 // ref.Path. It deliberately contains injection logic only: both callers must
@@ -257,7 +302,7 @@ func finalizePatch(jsonPatch string) string {
 // per-template input is the template path (empty for a root Pod,
 // "/spec/template" for the workload kinds, or an arbitrary path for a custom
 // multi-template adapter), which the builder helpers splice in verbatim.
-func buildPodTemplatePatch(ref workload.PodTemplateRef, skipProxySidecar bool, e varmortypes.Enforcer,
+func buildPodTemplatePatch(ref mutationTemplate, skipProxySidecar bool, e varmortypes.Enforcer,
 	mode varmor.VarmorPolicyMode, target varmor.Target, networkProxyConfig *varmor.NetworkProxyConfig,
 	profileName string, id varmorpolicy.AuditPolicyIdentity, bpfExclusiveMode bool, appArmorGA bool) string {
 
@@ -270,42 +315,16 @@ func buildPodTemplatePatch(ref workload.PodTemplateRef, skipProxySidecar bool, e
 	templatePath := ref.Path
 	tpl := ref.Template
 
-	// NetworkProxy is pod-scoped: its init/sidecar redirects all TCP in the
-	// shared netns, so target.Containers can only gate whether this template is
-	// injected, not filter containers. Shared with the reconcile path so both
-	// agree on the verdict; it also skips templates without containers, where
-	// the sidecar append would target a null spec.containers.
-	if (e&varmortypes.NetworkProxy) != 0 && varmorpolicy.NetworkProxyTargetPresent(tpl.Spec.Containers, target.Containers) {
-		if _, ok := tpl.Annotations["pod.networkproxy.security.beta.varmor.org"]; !ok {
-			if len(tpl.Spec.InitContainers) == 0 {
-				jsonPatch += fmt.Sprintf(`{"op": "add", "path": "%s/spec/initContainers", "value": []},`, ref.Path)
-			}
-
-			if len(tpl.Spec.Volumes) == 0 {
-				jsonPatch += fmt.Sprintf(`{"op": "add", "path": "%s/spec/volumes", "value": []},`, ref.Path)
-			}
-
-			microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
-			jsonPatch += buildNetworkProxyPatch(profileName, id, templatePath, networkProxyConfig, microVM)
-		}
+	if e&varmortypes.NetworkProxy != 0 {
+		jsonPatch += buildNetworkProxyTemplatePatch(ref, target, networkProxyConfig, profileName, id)
 	}
 
 	for index, container := range tpl.Spec.Containers {
-		if skipProxySidecar && container.Name == "varmor-network-proxy" {
+		if skipProxySidecar && container.Name == sidecarName {
 			continue
 		}
 		if len(target.Containers) != 0 && !varmorutils.InStringArray(container.Name, target.Containers) {
 			continue
-		}
-
-		// NetworkProxy MITM: inject CA bundle volumeMount + env vars
-		// into target containers when MITM is enabled on the policy. The
-		// reserved names are skipped too, matching applyMITMToTargetContainers
-		// in the reconcile path.
-		if (e&varmortypes.NetworkProxy) != 0 &&
-			container.Name != "varmor-network-proxy" && container.Name != "varmor-network-proxy-init" &&
-			networkProxyConfig != nil && networkProxyConfig.MITM != nil && len(networkProxyConfig.MITM.Domains) > 0 {
-			jsonPatch += buildNetworkProxyMITMTargetPatch(templatePath, container, index)
 		}
 
 		// BPF
@@ -460,7 +479,7 @@ func buildNetworkProxyPatch(profileName string, id varmorpolicy.AuditPolicyIdent
 		}
 	}
 
-	mitmEnabled := networkProxyConfig != nil && networkProxyConfig.MITM != nil && len(networkProxyConfig.MITM.Domains) > 0
+	mitmEnabled := proxyMITMEnabled(networkProxyConfig)
 
 	// sidecarRunAsUser is always 0: see the securityContext comment below.
 	// proxyUID is still used for the iptables uid-owner RETURN exemption and
@@ -468,9 +487,7 @@ func buildNetworkProxyPatch(profileName string, id varmorpolicy.AuditPolicyIdent
 	var sidecarRunAsUser int64 = 0
 
 	// --- 1. add annotation ---
-	sb.WriteString(fmt.Sprintf(
-		`{"op": "add", "path": "%s/metadata/annotations/pod.networkproxy.security.beta.varmor.org", "value": "localhost/%s"},`, templatePath, profileName,
-	))
+	sb.WriteString(proxyMarkerPatch(templatePath, profileName))
 
 	// --- 2. initContainer: varmor-network-proxy-init ---
 	// Override Pod-level UID/non-root defaults for iptables initialization.
@@ -615,6 +632,15 @@ func buildNetworkProxyPatch(profileName string, id varmorpolicy.AuditPolicyIdent
 	}
 
 	if mitmEnabled {
+		sb.WriteString(buildMITMVolumePatch(templatePath, profileName, true, true))
+	}
+
+	return sb.String()
+}
+
+func buildMITMVolumePatch(templatePath, profileName string, addTLS, addCA bool) string {
+	var sb strings.Builder
+	if addTLS {
 		// MITM-only volume #1: per-policy MITM leaf certificate, leaf
 		// private key and upstream CA bundle. Projected into the Envoy
 		// sidecar at /etc/envoy/tls as leaf.crt / leaf.key /
@@ -630,7 +656,8 @@ func buildNetworkProxyPatch(profileName string, id varmorpolicy.AuditPolicyIdent
 				`{"key": "mitm-ca-bundle.crt", "path": "ca-bundle.crt"}]}}},`,
 			templatePath, profileName,
 		))
-
+	}
+	if addCA {
 		// MITM-only volume #2: the concatenated Mozilla + vArmor-CA
 		// trust bundle exposed to the application containers as
 		// /etc/varmor/ca-bundle/ca-certificates.crt (see
@@ -665,7 +692,11 @@ func buildNetworkProxyMITMTargetPatch(templatePath string, container corev1.Cont
 	// Idempotency: skip if the container already has the MITM CA bundle volumeMount.
 	hasMITMMount := false
 	for _, vm := range container.VolumeMounts {
-		if vm.Name == "varmor-network-proxy-mitm-ca-bundle" {
+		if vm.MountPath == varmorconfig.MITMCABundleMountDir && vm.Name != caVolumeName {
+			// The application manages trust at this path.
+			return ""
+		}
+		if vm.Name == caVolumeName {
 			hasMITMMount = true
 			break
 		}
