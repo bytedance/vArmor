@@ -147,37 +147,46 @@ func removeMITMTrust(patch *strings.Builder, path string, c *corev1.Container, m
 	}
 }
 
+// proxySidecarIndex identifies a retained proxy even when the template
+// annotation no longer records its owner. A reserved name alone is not enough.
+func proxySidecarIndex(spec *corev1.PodSpec, profile string) int {
+	index := slices.IndexFunc(spec.Containers, func(c corev1.Container) bool { return c.Name == sidecarName })
+	if index < 0 || !slices.ContainsFunc(spec.Containers[index].VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == configVolumeName && m.MountPath == "/etc/envoy"
+	}) {
+		return -1
+	}
+	for _, v := range spec.Volumes {
+		if v.Name == configVolumeName && v.Secret != nil && v.Secret.SecretName == profile {
+			return index
+		}
+	}
+	return -1
+}
+
 // Modify individual list entries so other webhooks' fields and fields
 // unknown to this Kubernetes client survive the round trip.
 func buildNetworkProxyUpdatePatch(ref mutationTemplate, cfg *varmor.NetworkProxyConfig, profile string, target varmor.Target) string {
 	spec := &ref.Template.Spec
 	enabled := proxyMITMEnabled(cfg)
-	sidecar := slices.IndexFunc(spec.Containers, func(c corev1.Container) bool { return c.Name == sidecarName })
+	sidecar := proxySidecarIndex(spec, profile)
 	if sidecar < 0 {
 		return ""
 	}
 	proxy := &spec.Containers[sidecar]
-	hasConfig := false
 	tls, ca := -1, -1
 	for i, v := range spec.Volumes {
-		switch v.Name {
-		case configVolumeName:
-			hasConfig = v.Secret != nil && v.Secret.SecretName == profile
-		case tlsVolumeName, caVolumeName:
-			if !policy.IsMITMVolume(v, profile) {
-				return ""
-			}
-			if v.Name == tlsVolumeName {
-				tls = i
-			} else {
-				ca = i
-			}
+		if v.Name != tlsVolumeName && v.Name != caVolumeName {
+			continue
 		}
-	}
-	if !hasConfig || !slices.ContainsFunc(proxy.VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == configVolumeName && m.MountPath == "/etc/envoy"
-	}) {
-		return ""
+		if !policy.IsMITMVolume(v, profile) {
+			return ""
+		}
+		if v.Name == tlsVolumeName {
+			tls = i
+		} else {
+			ca = i
+		}
 	}
 
 	tlsMount, ok := mitmMount(proxy, tlsVolumeName, config.MITMCertsMountDir)

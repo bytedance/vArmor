@@ -207,15 +207,18 @@ func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, en
 		return "", fmt.Errorf("unsupported workload kind %q", target.Kind)
 	}
 
-	// A reinvoked CREATE or a later UPDATE can already contain the proxy.
-	// Keep application profiles off it while processing other containers.
-	managedProxy := e&varmortypes.NetworkProxy != 0 && strings.HasPrefix(ref.Template.Annotations[proxyMarker], "localhost/")
-	skipProxySidecar := managedProxy && request != nil && isAppsWorkload(request) &&
+	// Opting out stops proxy changes but leaves an injected sidecar in
+	// place. Keep application profiles off it on every later admission.
+	marker := ref.Template.Annotations[proxyMarker]
+	hasNetworkProxy := e&varmortypes.NetworkProxy != 0
+	managedProxy := hasNetworkProxy && strings.HasPrefix(marker, "localhost/")
+	retainedProxy := hasNetworkProxy && marker == "unconfined" && proxySidecarIndex(&ref.Template.Spec, profileName) >= 0
+	skipProxySidecar := (managedProxy || retainedProxy) && request != nil && isAppsWorkload(request) &&
 		(request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
 
 	// StatefulSet claims shadow same-named template volumes when Pods are
 	// created. Never attach proxy mounts to a claim or clean up its mounts.
-	if sts, ok := obj.(*appsv1.StatefulSet); ok && e&varmortypes.NetworkProxy != 0 && len(sts.Spec.VolumeClaimTemplates) > 0 {
+	if sts, ok := obj.(*appsv1.StatefulSet); ok && hasNetworkProxy && len(sts.Spec.VolumeClaimTemplates) > 0 {
 		tpl := ref.Template
 		microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
 		// Existing proxies may need MITM cleanup even when it is now disabled.

@@ -125,6 +125,17 @@ func TestNetworkProxyMITM_APIServer(t *testing.T) {
 				got, err := api.Patch(ctx, "demo", types.MergePatchType, []byte(patch), metav1.PatchOptions{})
 				require.NoError(t, err)
 				tpl := checkAdmissionTemplate(t, got, on)
+				// Opt out on an already injected template while the cached
+				// policy requests the opposite mode. Keep the stored object
+				// unchanged for the next transition.
+				enabled.Store(!on)
+				optOutPatch := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":"unconfined"}}}}}`)
+				retained, err := api.Patch(ctx, "demo", types.MergePatchType, optOutPatch, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+				require.NoError(t, err)
+				skipped := checkAdmissionTemplate(t, retained, on)
+				require.Equal(t, "unconfined", skipped.Annotations[proxyMarker])
+				require.Equal(t, tpl.Spec, skipped.Spec)
+
 				// Some workload APIs allow dangling mounts. Validate the stored
 				// template as a Pod too, without scheduling any containers.
 				_, err = admin.CoreV1().Pods(ns.Name).Create(ctx, &corev1.Pod{
