@@ -16,9 +16,11 @@ package webhooks
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -103,6 +105,74 @@ func TestNetworkProxyMITM_OptOut(t *testing.T) {
 		d.Spec.Template.ObjectMeta = metav1.ObjectMeta{Annotations: map[string]string{"pod.networkproxy.security.beta.varmor.org": "unconfined"}}
 		require.Equal(t, d, mutateProxy(t, d, mitmConfig()))
 	}
+}
+
+func proxyAdmissionPatch(t *testing.T, obj any, kind string, op admissionv1.Operation, cfg *varmor.NetworkProxyConfig, targets ...string) string {
+	t.Helper()
+	req := &admissionv1.AdmissionRequest{
+		Operation: op,
+		Resource:  metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: strings.ToLower(kind) + "s"},
+	}
+	raw, err := json.Marshal(obj)
+	require.NoError(t, err)
+	req.Object.Raw = raw
+	patch, err := buildNativePatch(obj, req, "NetworkProxy", varmor.EnhanceProtectMode, varmor.Target{Kind: kind, Containers: targets},
+		cfg, "profile", policy.AuditPolicyIdentity{}, false, true)
+	require.NoError(t, err)
+	return patch
+}
+
+func TestNetworkProxyMITM_Restore(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		from, to *varmor.NetworkProxyConfig
+	}{
+		{"plain", nil, nil}, {"MITM", mitmConfig(), mitmConfig()},
+		{"enable", nil, mitmConfig()}, {"disable", mitmConfig(), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := mutateProxy(t, plainDeployment(), tc.from)
+			want := mutateProxy(t, d, tc.to)
+			// Directly removing the last annotation can also remove its parent map.
+			d.Spec.Template.Annotations = nil
+			require.Empty(t, proxyAdmissionPatch(t, d, "Deployment", admissionv1.Create, tc.to))
+			require.Empty(t, proxyAdmissionPatch(t, d, "Deployment", admissionv1.Update, tc.to, "missing"))
+			patch := proxyAdmissionPatch(t, d, "Deployment", admissionv1.Update, tc.to)
+			var got appsv1.Deployment
+			require.NoError(t, json.Unmarshal(applyNativePatch(t, d, patch), &got))
+			require.Equal(t, want.Spec.Template, got.Spec.Template)
+			require.Empty(t, proxyAdmissionPatch(t, &got, "Deployment", admissionv1.Update, tc.to))
+		})
+	}
+}
+
+func TestNetworkProxyMITM_RestoreConflicts(t *testing.T) {
+	for name, change := range map[string]func(*corev1.PodTemplateSpec){
+		"reserved name only": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec = corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}, {Name: sidecarName}}}
+		},
+		"other profile": func(tpl *corev1.PodTemplateSpec) { tpl.Spec.Volumes[0].Secret.SecretName = "other" },
+		"empty marker":  func(tpl *corev1.PodTemplateSpec) { tpl.Annotations[proxyMarker] = "" },
+		"foreign TLS volume": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Volumes = append(tpl.Spec.Volumes, corev1.Volume{Name: tlsVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		},
+		"TLS mount on app": func(tpl *corev1.PodTemplateSpec) {
+			tpl.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: tlsVolumeName, MountPath: "/other"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := mutateProxy(t, plainDeployment(), nil)
+			delete(d.Spec.Template.Annotations, proxyMarker)
+			change(&d.Spec.Template)
+			require.Empty(t, proxyAdmissionPatch(t, d, "Deployment", admissionv1.Update, mitmConfig()))
+		})
+	}
+	// A claim can shadow the existing TLS volume even when disabling MITM.
+	sts := &appsv1.StatefulSet{}
+	sts.Spec.Template = mutateProxy(t, plainDeployment(), mitmConfig()).Spec.Template
+	delete(sts.Spec.Template.Annotations, proxyMarker)
+	sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: tlsVolumeName}}}
+	require.Empty(t, proxyAdmissionPatch(t, sts, "StatefulSet", admissionv1.Update, nil))
 }
 
 func TestNetworkProxyMITM_ConflictingReferences(t *testing.T) {

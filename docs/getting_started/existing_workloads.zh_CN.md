@@ -49,6 +49,7 @@ Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态
 - 开启 MITM 时，Webhook 为代理添加 TLS 卷和挂载，为目标业务容器单独挂载公开的 CA 证书包。Webhook 保留已有的证书信任变量，包括 `valueFrom`。如果其他卷已占用 CA 挂载路径，则跳过该容器的 CA 注入。请分别验证两种创建顺序下的应用证书信任。
 - 已有代理切换模式时，如果 Pod 级别设置了 CPU 或内存的请求量或上限，Webhook 会保留代理对应资源的原配置。请确认资源预算足以运行 MITM。
 - 关闭 MITM 时，Webhook 保留代理，移除 MITM 专用卷和挂载。对于挂载了 CA 的业务容器，只删除仍直接指向注入文件的证书信任变量。业务预先配置的相同值无法区分，也会被删除。
-- 在 Pod 模板上设置 `pod.networkproxy.security.beta.varmor.org: unconfined` 可跳过 NetworkProxy 变更，已注入的配置会保留。若保留名称或卷引用发生冲突，Webhook 会跳过代理变更。请解决冲突并检查实际保存的模板。
+- 在 Pod 模板上设置 `pod.networkproxy.security.beta.varmor.org: unconfined` 可暂停 NetworkProxy 模板变更。已注入的代理会保留。
+- 删除该注解即可恢复托管。更新匹配策略的 Deployment、StatefulSet 或 DaemonSet 时，Webhook 会核对已有代理是否属于当前 Profile，确认后补回 `localhost/<profile>` 并同步当前 MITM 配置。直接删除 Profile 注解也会触发相同流程。若保留名称或卷引用发生冲突，请解决冲突后再次更新，并检查实际保存的模板。
 
 如果工作负载使用了新字段，回退到整对象写入的旧 manager 前，可先关闭 `restartExistWorkloads.enabled`。期间遗漏的操作需要手动核对和补做。回退无法找回已经丢失的字段。

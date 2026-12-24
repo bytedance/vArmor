@@ -125,23 +125,47 @@ func TestNetworkProxyMITM_APIServer(t *testing.T) {
 				got, err := api.Patch(ctx, "demo", types.MergePatchType, []byte(patch), metav1.PatchOptions{})
 				require.NoError(t, err)
 				tpl := checkAdmissionTemplate(t, got, on)
-				// Opt out on an already injected template while the cached
-				// policy requests the opposite mode. Keep the stored object
-				// unchanged for the next transition.
-				enabled.Store(!on)
-				optOutPatch := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":"unconfined"}}}}}`)
-				retained, err := api.Patch(ctx, "demo", types.MergePatchType, optOutPatch, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
-				require.NoError(t, err)
-				skipped := checkAdmissionTemplate(t, retained, on)
-				require.Equal(t, "unconfined", skipped.Annotations[proxyMarker])
-				require.Equal(t, tpl.Spec, skipped.Spec)
-
 				// Some workload APIs allow dangling mounts. Validate the stored
 				// template as a Pod too, without scheduling any containers.
 				_, err = admin.CoreV1().Pods(ns.Name).Create(ctx, &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{Name: "check-template"}, Spec: tpl.Spec,
 				}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 				require.NoError(t, err)
+			}
+			// Persist the opt-out, then remove it under each policy mode.
+			// Read back the workload so admission and storage are both covered.
+			pause := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":"unconfined"}}}}}`)
+			resume := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":null}}}}}`)
+			current, err := api.Get(ctx, "demo", metav1.GetOptions{})
+			require.NoError(t, err)
+			previous := checkAdmissionTemplate(t, current, false)
+			marker := previous.Annotations[proxyMarker]
+			require.Equal(t, "localhost/varmor-"+ns.Name+"-test", marker)
+			wasEnabled := false
+			for _, on := range []bool{false, true, true, false} {
+				enabled.Store(!wasEnabled)
+				retained, err := api.Patch(ctx, "demo", types.MergePatchType, pause, metav1.PatchOptions{})
+				require.NoError(t, err)
+				paused := checkAdmissionTemplate(t, retained, wasEnabled)
+				require.Equal(t, "unconfined", paused.Annotations[proxyMarker])
+				require.Equal(t, previous.Spec, paused.Spec)
+
+				enabled.Store(on)
+				if !wasEnabled && on {
+					limits := []byte(`{"spec":{"template":{"metadata":{"annotations":{"pod.networkproxy.security.beta.varmor.org":null}},"spec":{"resources":{"limits":{"cpu":"750m","memory":"384Mi"}}}}}}`)
+					bounded, err := api.Patch(ctx, "demo", types.MergePatchType, limits, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+					require.NoError(t, err)
+					tpl := checkAdmissionTemplate(t, bounded, true)
+					require.Equal(t, marker, tpl.Annotations[proxyMarker])
+					require.Equal(t, previous.Spec.Containers[1].Resources, tpl.Spec.Containers[1].Resources)
+				}
+				_, err = api.Patch(ctx, "demo", types.MergePatchType, resume, metav1.PatchOptions{})
+				require.NoError(t, err)
+				stored, err := api.Get(ctx, "demo", metav1.GetOptions{})
+				require.NoError(t, err)
+				previous = checkAdmissionTemplate(t, stored, on)
+				require.Equal(t, marker, previous.Annotations[proxyMarker])
+				wasEnabled = on
 			}
 		})
 	}

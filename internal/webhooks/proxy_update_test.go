@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -114,31 +115,39 @@ func TestResourceMutation_RetainedProxyAfterOptOut(t *testing.T) {
 				require.Len(t, d.Spec.Template.Spec.Containers, 2)
 				require.Equal(t, sidecarName, d.Spec.Template.Spec.Containers[1].Name)
 				require.Equal(t, mitm, len(d.Spec.Template.Spec.Containers[0].VolumeMounts) > 0)
+				managed := d.Spec.Template.DeepCopy()
 				d.Spec.Template.Annotations[proxyMarker] = "unconfined"
 				req.Operation = admissionv1.Update
 				req.OldObject.Raw = original
-				raw, err := json.Marshal(&d)
-				require.NoError(t, err)
-				req.Object.Raw = raw
-				// The opt-out must also work on subsequent updates, when the
-				// previous object no longer has the localhost marker.
-				for range 2 {
-					response := ws.resourceMutation(req)
-					require.True(t, response.Allowed)
-					patch := string(response.Patch)
-					require.Contains(t, patch, "container."+strings.ToLower(enforcer)+".security.beta.varmor.org~1app")
-					updated := applyNativePatch(t, json.RawMessage(req.Object.Raw), patch)
-					var got appsv1.Deployment
-					require.NoError(t, json.Unmarshal(updated, &got))
-					require.Equal(t, d.Spec.Template, got.Spec.Template)
-					req.OldObject.Raw, req.Object.Raw = updated, updated
+				// Repeat each update with the admitted object as the next input.
+				// Restoring the marker must leave all application profiles intact
+				// without applying them to the retained proxy.
+				checkUpdates := func(want *corev1.PodTemplateSpec) {
+					t.Helper()
+					raw, err := json.Marshal(&d)
+					require.NoError(t, err)
+					req.Object.Raw = raw
+					for range 2 {
+						response := ws.resourceMutation(req)
+						require.True(t, response.Allowed)
+						patch := string(response.Patch)
+						require.Contains(t, patch, "container."+strings.ToLower(enforcer)+".security.beta.varmor.org~1app")
+						updated := applyNativePatch(t, json.RawMessage(req.Object.Raw), patch)
+						var got appsv1.Deployment
+						require.NoError(t, json.Unmarshal(updated, &got))
+						require.Equal(t, *want, got.Spec.Template)
+						req.OldObject.Raw, req.Object.Raw = updated, updated
+					}
 				}
+				checkUpdates(&d.Spec.Template)
+				delete(d.Spec.Template.Annotations, proxyMarker)
+				checkUpdates(managed)
 			})
 		}
 	}
 }
 
-func TestBuildNativePatch_UnconfinedLookalike(t *testing.T) {
+func TestBuildNativePatch_ProxyLookalike(t *testing.T) {
 	req := &admissionv1.AdmissionRequest{
 		Operation: admissionv1.Update,
 		Resource:  metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
@@ -155,10 +164,17 @@ func TestBuildNativePatch_UnconfinedLookalike(t *testing.T) {
 			d := mutateProxy(t, plainDeployment(), nil)
 			d.Spec.Template.Annotations[proxyMarker] = "unconfined"
 			change(d)
-			patch, err := buildNativePatch(d, req, "SeccompNetworkProxy", varmor.EnhanceProtectMode,
-				varmor.Target{Kind: "Deployment"}, nil, "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
-			require.NoError(t, err)
-			require.Contains(t, patch, "container.seccomp.security.beta.varmor.org~1varmor-network-proxy")
+			checkApplication := func() {
+				t.Helper()
+				patch, err := buildNativePatch(d, req, "SeccompNetworkProxy", varmor.EnhanceProtectMode,
+					varmor.Target{Kind: "Deployment"}, nil, "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
+				require.NoError(t, err)
+				require.Contains(t, patch, "container.seccomp.security.beta.varmor.org~1varmor-network-proxy")
+				require.NotContains(t, patch, proxyMarker)
+			}
+			checkApplication()
+			delete(d.Spec.Template.Annotations, proxyMarker)
+			checkApplication()
 		})
 	}
 }

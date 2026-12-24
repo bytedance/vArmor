@@ -207,14 +207,18 @@ func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, en
 		return "", fmt.Errorf("unsupported workload kind %q", target.Kind)
 	}
 
-	// Opting out stops proxy changes but leaves an injected sidecar in
-	// place. Keep application profiles off it on every later admission.
-	marker := ref.Template.Annotations[proxyMarker]
+	// Removing the marker on a workload UPDATE resumes management of a
+	// retained proxy. An explicit opt-out still blocks all proxy changes.
+	marker, marked := ref.Template.Annotations[proxyMarker]
 	hasNetworkProxy := e&varmortypes.NetworkProxy != 0
-	managedProxy := hasNetworkProxy && strings.HasPrefix(marker, "localhost/")
-	retainedProxy := hasNetworkProxy && marker == "unconfined" && proxySidecarIndex(&ref.Template.Spec, profileName) >= 0
-	skipProxySidecar := (managedProxy || retainedProxy) && request != nil && isAppsWorkload(request) &&
+	appsAdmission := request != nil && isAppsWorkload(request) &&
 		(request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
+	retainedProxy := hasNetworkProxy && appsAdmission &&
+		(marker == "unconfined" || !marked && request.Operation == admissionv1.Update) &&
+		proxySidecarIndex(&ref.Template.Spec, profileName) >= 0
+	restoreProxy := retainedProxy && !marked
+	managedProxy := hasNetworkProxy && strings.HasPrefix(marker, "localhost/")
+	skipProxySidecar := appsAdmission && (managedProxy || retainedProxy)
 
 	// StatefulSet claims shadow same-named template volumes when Pods are
 	// created. Never attach proxy mounts to a claim or clean up its mounts.
@@ -222,7 +226,7 @@ func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, en
 		tpl := ref.Template
 		microVM := varmorconfig.IsMicroVMPod(tpl.Labels, tpl.Annotations, tpl.Spec.RuntimeClassName)
 		// Existing proxies may need MITM cleanup even when it is now disabled.
-		checkMITM := managedProxy || proxyMITMEnabled(networkProxyConfig)
+		checkMITM := managedProxy || restoreProxy || proxyMITMEnabled(networkProxyConfig)
 		for _, claim := range sts.Spec.VolumeClaimTemplates {
 			if proxyVolumeReserved(claim.Name, checkMITM, microVM) {
 				e &^= varmortypes.NetworkProxy
@@ -233,8 +237,8 @@ func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, en
 
 	// The typed client predates Pod-level resources. Read the original
 	// template only when an existing proxy might switch resource tiers.
-	tpl := mutationTemplate{PodTemplateRef: ref}
-	if managedProxy && request != nil {
+	tpl := mutationTemplate{PodTemplateRef: ref, restoreProxy: restoreProxy}
+	if (managedProxy || restoreProxy) && request != nil {
 		var raw map[string]any
 		if err := json.Unmarshal(request.Object.Raw, &raw); err != nil {
 			return "", err
@@ -281,7 +285,8 @@ func finalizePatch(jsonPatch string) string {
 
 type mutationTemplate struct {
 	workload.PodTemplateRef
-	raw map[string]any
+	raw          map[string]any
+	restoreProxy bool
 }
 
 // buildPodTemplatePatch renders the per-container injection operations
@@ -479,9 +484,7 @@ func buildNetworkProxyPatch(profileName string, id varmorpolicy.AuditPolicyIdent
 	var sidecarRunAsUser int64 = 0
 
 	// --- 1. add annotation ---
-	sb.WriteString(fmt.Sprintf(
-		`{"op": "add", "path": "%s/metadata/annotations/pod.networkproxy.security.beta.varmor.org", "value": "localhost/%s"},`, templatePath, profileName,
-	))
+	sb.WriteString(proxyMarkerPatch(templatePath, profileName))
 
 	// --- 2. initContainer: varmor-network-proxy-init ---
 	// Override Pod-level UID/non-root defaults for iptables initialization.

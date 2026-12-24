@@ -39,23 +39,29 @@ func proxyMITMEnabled(cfg *varmor.NetworkProxyConfig) bool {
 	return cfg != nil && cfg.MITM != nil && len(cfg.MITM.Domains) > 0
 }
 
+func proxyMarkerPatch(path, profile string) string {
+	return fmt.Sprintf(`{"op": "add", "path": "%s/metadata/annotations/%s", "value": "localhost/%s"},`, path, proxyMarker, profile)
+}
+
 // Plan the proxy and application trust changes together. A CA mount must
 // never be emitted independently of the volume that backs it.
 func buildNetworkProxyTemplatePatch(ref mutationTemplate, target varmor.Target, cfg *varmor.NetworkProxyConfig,
 	profile string, id policy.AuditPolicyIdentity) string {
 	tpl := ref.Template
 	spec := &tpl.Spec
-	marker, existing := tpl.Annotations[proxyMarker]
-	if existing && marker != "localhost/"+profile {
+	marker, marked := tpl.Annotations[proxyMarker]
+	if marked && marker != "localhost/"+profile {
 		// This includes unconfined and proxies owned by another policy.
 		return ""
 	}
 	enabled := proxyMITMEnabled(cfg)
-	if (!existing || enabled) && !policy.NetworkProxyTargetPresent(spec.Containers, target.Containers) {
+	// Only take ownership when a targeted application is present. A marked
+	// proxy may still need MITM cleanup after its last target disappears.
+	if (!marked || enabled) && !policy.NetworkProxyTargetPresent(spec.Containers, target.Containers) {
 		return ""
 	}
 
-	if existing {
+	if marked || ref.restoreProxy {
 		return buildNetworkProxyUpdatePatch(ref, cfg, profile, target)
 	}
 	var patch strings.Builder
@@ -235,6 +241,11 @@ func buildNetworkProxyUpdatePatch(ref mutationTemplate, cfg *varmor.NetworkProxy
 	}
 	if enabled != (tlsMount >= 0) {
 		patch.WriteString(proxyResourcePatch(proxyPath, ref.raw, proxy.Resources, cfg, enabled))
+	}
+	// Restore even when the mode is unchanged, but only after all volume
+	// and mount checks have succeeded.
+	if ref.restoreProxy {
+		patch.WriteString(proxyMarkerPatch(ref.Path, profile))
 	}
 	return patch.String()
 }
