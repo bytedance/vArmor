@@ -31,11 +31,11 @@ import (
 )
 
 const (
-	// maxRetries used for setting the retry times of sync failed.
+	// maxRetries is used for setting the retry times of failed syncs.
 	maxRetries = 5
 )
 
-// Status is the API interface which receives the status come from agents.
+// Status is the API interface which receives the status coming from agents.
 // The status is cached to a queue and then processed asynchronously.
 func (m *StatusManager) Status(c *gin.Context) {
 	logger := m.log.WithName("Status()")
