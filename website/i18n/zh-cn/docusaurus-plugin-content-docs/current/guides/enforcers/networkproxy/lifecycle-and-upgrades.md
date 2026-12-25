@@ -33,12 +33,9 @@ sidebar_position: 5
 
 - **Deployment、StatefulSet 或 DaemonSet** — 更新策略匹配的工作负载，让 webhook 为 Pod 模板补齐挂载。仅扩容或删除单个 Pod 会沿用旧模板。
 
-  以下 Deployment 示例依赖 [#453](https://github.com/bytedance/vArmor/pull/453) 对 webhook 的修复。若使用 v0.10.7，请先升级到包含该修复的版本。
+  更新已有代理依赖 [#453](https://github.com/bytedance/vArmor/pull/453) 对 webhook 的修复。若使用 v0.10.7，请先升级到包含该修复的版本。
 
-  ```bash
-  kubectl rollout restart deployment/my-app -n my-namespace
-  kubectl rollout status deployment/my-app -n my-namespace
-  ```
+  以 Deployment 为例，执行 `kubectl rollout restart deployment/my-app -n my-namespace` 触发滚动更新，再用 `kubectl rollout status deployment/my-app -n my-namespace` 查看进度。
 
   手动替换 Pod 前，先确认模板已更新。对于采用 `OnDelete` 策略的工作负载或滚动更新受阻的 StatefulSet，请按业务的安全替换流程处理，逐个检查副本。
 

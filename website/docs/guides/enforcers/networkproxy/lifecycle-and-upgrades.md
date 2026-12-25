@@ -33,12 +33,9 @@ After enabling MITM, follow the steps for the policy’s `spec.target.kind`.
 
 - **Deployment, StatefulSet or DaemonSet** — Update the matching workload so the webhook can add the mounts to its Pod template. Scaling or deleting individual Pods alone reuses the old template.
 
-  The following Deployment example requires the webhook fix in [#453](https://github.com/bytedance/vArmor/pull/453). If you run v0.10.7, upgrade to a build that includes the fix first.
+  Updating an existing proxy requires the webhook fix in [#453](https://github.com/bytedance/vArmor/pull/453). If you run v0.10.7, upgrade to a build that includes the fix first.
 
-  ```bash
-  kubectl rollout restart deployment/my-app -n my-namespace
-  kubectl rollout status deployment/my-app -n my-namespace
-  ```
+  For example, run `kubectl rollout restart deployment/my-app -n my-namespace` to update a Deployment. Track its progress with `kubectl rollout status deployment/my-app -n my-namespace`.
 
   Check the updated template before replacing Pods manually. For `OnDelete` or a stalled StatefulSet rollout, follow the workload's safe replacement procedure and check each replica.
 

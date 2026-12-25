@@ -43,7 +43,7 @@ policy:
       domains: [api.example.com]
 ```
 
-Create the policy before the test workload so injection includes the TLS mounts. For an existing proxy, [plan the rollout before enabling MITM](lifecycle-and-upgrades.md#enable-mitm-on-existing-workloads). A Secret update alone cannot add the missing mounts.
+Create the policy before the test workload so injection includes the TLS mounts. For an existing non-MITM Pod, follow [Lifecycle and Upgrades](lifecycle-and-upgrades.md); a Secret update cannot add missing Pod mounts.
 
 Use exact DNS names, wildcard DNS names, IP literals or single-host CIDRs (`/32` for IPv4, `/128` for IPv6) as supported by the API. List the parent name separately from `*.example.com`. MITM domain entries must have no surrounding whitespace or duplicate identities. IPv6 text consistency has additional [constraints](security-and-compatibility.md#ipv6).
 
