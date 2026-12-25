@@ -3,12 +3,15 @@ SOURCE_REGION=ap-southeast-1
 TARGET_REGION=cn-beijing
 NAMESPACE=varmor-test
 VERSION=""
+PROXYINIT_IMAGE="proxyinit:v0.2"
+ENVOY_IMAGE="envoy:v1.38-latest"
 
 usage() {
     echo "Usage: sync-artifacts.sh --version VERSION [options]
 
 Settings:
-    -v, --version VERSION: The version is the image tag, also the chart version in the repo.
+    -v, --version VERSION: The tag for varmor and classifier, and the chart version.
+    Proxy images always use $PROXYINIT_IMAGE and $ENVOY_IMAGE.
 
 Options:
     -s, --source_region REGION: The source region of the repo where you want to sync from. Default: ap-southeast-1
@@ -70,6 +73,7 @@ echo "[+] Please confirm the configurations:
 * Target Region: $TARGET_REGION
 * Namespace: $NAMESPACE
 * Version: $VERSION
+* Proxy images: $PROXYINIT_IMAGE, $ENVOY_IMAGE
 * Pull artifacts from the source repo: $pull"
 
 echo ""
@@ -81,66 +85,34 @@ case "$choice" in
   * ) exit 1;;
 esac
 
-SOURCE_DOMAIN="elkeid-$SOURCE_REGION.cr.volces.com"
-TARGET_DOMAIN="elkeid-$TARGET_REGION.cr.volces.com"
+set -e
+
+source_repo="elkeid-$SOURCE_REGION.cr.volces.com/$NAMESPACE"
+target_repo="elkeid-$TARGET_REGION.cr.volces.com/$NAMESPACE"
+images=("varmor:$VERSION" "classifier:$VERSION" "$PROXYINIT_IMAGE" "$ENVOY_IMAGE")
 
 if [[ $pull == true ]]; then
-    docker pull $SOURCE_DOMAIN/$NAMESPACE/varmor:$VERSION-arm64
-    if [ $? -ne 0 ]; then
-        exit 1
-    fi
-
-    docker pull $SOURCE_DOMAIN/$NAMESPACE/varmor:$VERSION-amd64
-    if [ $? -ne 0 ]; then
-        exit 1
-    fi
-
-    docker pull $SOURCE_DOMAIN/$NAMESPACE/classifier:$VERSION-arm64
-    if [ $? -ne 0 ]; then
-        exit 1
-    fi
-
-    docker pull $SOURCE_DOMAIN/$NAMESPACE/classifier:$VERSION-amd64
-    if [ $? -ne 0 ]; then
-        exit 1
-    fi
-
-    helm pull oci://$SOURCE_DOMAIN/$NAMESPACE/varmor --version ${VERSION#v}
-    if [ $? -ne 0 ]; then
-        exit 1
-    fi
+    for image in "${images[@]}"; do
+        for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$source_repo/$image-$arch"
+        done
+    done
+    helm pull "oci://$source_repo/varmor" --version "${VERSION#v}"
 fi
 
-echo "[+] Push varmor image"
-docker tag $SOURCE_DOMAIN/$NAMESPACE/varmor:$VERSION-arm64 $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION-arm64
-docker push $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION-arm64
-if [ $? -ne 0 ]; then
-    exit 1
-fi
-echo ""
-docker tag $SOURCE_DOMAIN/$NAMESPACE/varmor:$VERSION-amd64 $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION-amd64
-docker push $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION-amd64
-echo ""
+for image in "${images[@]}"; do
+    echo "[+] Push $image"
+    target="$target_repo/$image"
+    for arch in amd64 arm64; do
+        docker tag "$source_repo/$image-$arch" "$target-$arch"
+        docker push "$target-$arch"
+    done
 
-docker manifest rm $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION
-docker manifest create $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION-arm64 $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION-amd64
-docker manifest push $TARGET_DOMAIN/$NAMESPACE/varmor:$VERSION
-echo ""
-
-echo "[+] Push classifier image"
-docker tag $SOURCE_DOMAIN/$NAMESPACE/classifier:$VERSION-arm64 $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION-arm64
-docker push $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION-arm64
-if [ $? -ne 0 ]; then
-    exit 1
-fi
-echo ""
-docker tag $SOURCE_DOMAIN/$NAMESPACE/classifier:$VERSION-amd64 $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION-amd64
-docker push $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION-amd64
-echo ""
-docker manifest rm $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION
-docker manifest create $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION-arm64 $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION-amd64
-docker manifest push $TARGET_DOMAIN/$NAMESPACE/classifier:$VERSION
-echo ""
+    # The local manifest list may not exist on the first run.
+    docker manifest rm "$target" 2>/dev/null || true
+    docker manifest create "$target" "$target-amd64" "$target-arm64"
+    docker manifest push "$target"
+done
 
 echo "[+] Push chart"
-helm push varmor-${VERSION#v}.tgz oci://$TARGET_DOMAIN/$NAMESPACE
+helm push "varmor-${VERSION#v}.tgz" "oci://$target_repo"
