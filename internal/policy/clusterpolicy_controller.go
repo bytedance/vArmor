@@ -164,6 +164,12 @@ func (c *ClusterPolicyController) proxyNamespaces() ([]apicorev1.Namespace, erro
 	return namespaces.Items, nil
 }
 
+// namespaceTerminating reports whether the namespace is being deleted. The API server
+// rejects new objects in such a namespace, so Secrets are not provisioned there.
+func namespaceTerminating(namespace *apicorev1.Namespace) bool {
+	return namespace.DeletionTimestamp != nil || namespace.Status.Phase == apicorev1.NamespaceTerminating
+}
+
 func (c *ClusterPolicyController) handleDeleteVarmorClusterPolicy(name string) error {
 	logger := c.log.WithName("handleDeleteVarmorClusterPolicy()")
 	logger.Info("VarmorClusterPolicy", "name", name)
@@ -255,7 +261,16 @@ func (c *ClusterPolicyController) handleAddVarmorClusterPolicy(vcp *varmor.Varmo
 	}
 	if err == nil {
 		for _, namespace := range namespaces {
+			if namespaceTerminating(&namespace) {
+				logger.V(2).Info("skip the terminating namespace", "namespace", namespace.Name)
+				continue
+			}
 			err = varmornetworkproxy.CreateNetworkProxySecret(c.kubeClient, vcp, namespace.Name, true, logger)
+			if k8errors.HasStatusCause(err, apicorev1.NamespaceTerminatingCause) {
+				// The namespace started terminating after it was listed.
+				logger.V(2).Info("skip the terminating namespace", "namespace", namespace.Name)
+				continue
+			}
 			if err != nil {
 				logger.Error(err, "CreateNetworkProxySecret()")
 				err = statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, vcp, "", false, varmor.VarmorPolicyError, varmor.VarmorPolicyCreated, apicorev1.ConditionFalse,
@@ -371,7 +386,16 @@ func (c *ClusterPolicyController) handleUpdateVarmorClusterPolicy(newVcp *varmor
 	}
 	if err == nil {
 		for _, namespace := range namespaces {
+			if namespaceTerminating(&namespace) {
+				logger.V(2).Info("skip the terminating namespace", "namespace", namespace.Name)
+				continue
+			}
 			err = varmornetworkproxy.UpdateNetworkProxySecret(c.kubeClient, newVcp, namespace.Name, true, logger)
+			if k8errors.HasStatusCause(err, apicorev1.NamespaceTerminatingCause) {
+				// The namespace started terminating after it was listed.
+				logger.V(2).Info("skip the terminating namespace", "namespace", namespace.Name)
+				continue
+			}
 			if err != nil {
 				logger.Error(err, "UpdateNetworkProxySecret()")
 				err = statuscommon.UpdateVarmorClusterPolicyStatus(c.varmorInterface, newVcp, "", false, varmor.VarmorPolicyError, varmor.VarmorPolicyUpdated, apicorev1.ConditionFalse,
