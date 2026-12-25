@@ -13,6 +13,7 @@ sidebar_position: 7
 | 无 sidecar | 启用标签、target kind/name/labels、namespace、集群策略优先级 | 修正选择，检查控制器并创建新测试 Pod |
 | init 反复失败 | init 日志中的权限或 iptables 错误 | 修复权限或网络配置错误，再重建 Pod；不要忽略 iptables 错误 |
 | 连接失败或代理 OOM | Pod 事件、代理日志、后端可用性和资源使用情况 | 根据错误恢复后端连通性或调整资源 |
+| 启用 MITM 后旧规则仍生效或新 Pod 无法就绪 | 代理日志提示缺少 `mitm-cert-sds.yaml` 或 `mitm-validation-sds.yaml` | [检查模板并替换受影响的 Pod](lifecycle-and-upgrades.md#enable-mitm-on-existing-workloads) |
 | HTTPS 路径限制无效 | TLS 透传还是 MITM、是否有宽泛 L4 allow | 配置拦截/信任，去掉意外的替代授权 |
 | MITM 404 | HTTP Host 是否属于相应 MITM 目标范围，IPv6 写法是否一致 | 按[目标范围规则](policy-semantics.md#domain-fronting-boundary)核对 MITM 配置和客户端请求 |
 | TLS 验证失败 | 分别检查应用 CA、上游 CA/身份、旧信任缓存 | 修正相应信任，等待证书文件更新并重载相关进程 |

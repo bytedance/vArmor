@@ -43,7 +43,7 @@ policy:
       domains: [api.example.com]
 ```
 
-先创建策略，再创建测试工作负载，以获得 TLS 挂载。已有非 MITM Pod 应按[生命周期与升级](lifecycle-and-upgrades.md)处理，Secret 更新不能给 Pod 添加缺失的挂载。
+先创建策略，再创建测试工作负载，以获得 TLS 挂载。如果已有代理，请[在启用 MITM 前安排工作负载更新](lifecycle-and-upgrades.md#enable-mitm-on-existing-workloads)。仅更新 Secret 无法补齐挂载。
 
 API 支持精确 DNS、通配 DNS、IP 字面量和单主机 CIDR（IPv4 `/32`、IPv6 `/128`）。父域应与 `*.example.com` 分别列出。域名项不能含首尾空白或重复身份。IPv6 还有[文本一致性约束](security-and-compatibility.md#ipv6)。
 
