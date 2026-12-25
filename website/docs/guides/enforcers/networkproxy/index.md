@@ -18,7 +18,9 @@ This guide describes the **v0.10.7** behavior and matching vArmor proxy images. 
 | Plain HTTP/1.1 and HTTP/2 cleartext (h2c) | Destination IP/port, HTTP Host, path and method | HTTP request |
 | TLS passthrough | Destination IP/port and visible TLS SNI | Connection; no decrypted HTTP path/method |
 | HTTPS intercepted by MITM | Destination IP/port and decrypted HTTP Host, path and method | HTTP request |
-| Other TCP traffic | Destination IP/port | Connection |
+| Other client-first TCP protocols | Destination IP/port | Connection |
+
+NetworkProxy primarily supports HTTP/HTTPS and other TCP protocols in which the client sends data first. **Server-first protocols are currently unsupported.** For example, a client waiting for a MySQL or SMTP greeting can time out because the proxy needs initial client data for protocol detection and access control.
 
 NetworkProxy does not inspect UDP/QUIC or act as a DNS policy engine. It does not provide request-body classification, prompt-injection detection or application-process attribution. Protect other paths with appropriate network and container controls; see [Security and Compatibility](security-and-compatibility.md).
 
