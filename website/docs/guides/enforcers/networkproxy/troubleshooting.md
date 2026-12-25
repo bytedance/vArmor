@@ -13,6 +13,7 @@ Use the symptom table to locate the problem. Check policy status, Pod events and
 | No sidecar | Workload opt-in label, policy target kind/name/labels, namespace and cluster-policy precedence | Correct selection; inspect the controller and create a new test Pod |
 | Init container repeatedly fails | Permission or iptables errors in init logs | Fix permissions or network configuration, then recreate the Pod; do not ignore iptables errors |
 | Connection failure or proxy OOM | Pod events, proxy logs, backend availability and resource usage | Restore backend connectivity or adjust resources according to the reported error |
+| TCP connects but the MySQL or SMTP greeting never arrives | Check whether the client waits for the server to send data first | [Server-first protocols are unsupported](security-and-compatibility.md#traffic-scope). Adding a TCP allow rule will not resolve the timeout. |
 | Old rules persist or replacement Pods stay unready after enabling MITM | Proxy logs mention missing `mitm-cert-sds.yaml` or `mitm-validation-sds.yaml` | [Check the template and replace affected Pods](lifecycle-and-upgrades.md#enable-mitm-on-existing-workloads) |
 | HTTPS path restriction has no effect | TLS passthrough versus MITM, broad L4 allow | Configure interception/trust and remove unintended alternative authorization |
 | MITM 404 | HTTP Host outside the applicable MITM destination scope, or an IPv6 spelling mismatch | Check MITM configuration and client requests against the [destination scope rules](policy-semantics.md#domain-fronting-boundary) |
