@@ -18,7 +18,9 @@ NetworkProxy 通过 vArmor 管理的 Envoy sidecar 控制被重定向的出站 T
 | 明文 HTTP/1.1、HTTP/2 cleartext（h2c） | 目标 IP/端口、HTTP Host、路径和方法 | HTTP 请求 |
 | TLS 透传 | 目标 IP/端口、可见的 TLS SNI | 连接；无法看到加密的 HTTP 路径/方法 |
 | MITM 拦截的 HTTPS | 目标 IP/端口、解密后的 HTTP Host、路径和方法 | HTTP 请求 |
-| 其他 TCP | 目标 IP/端口 | 连接 |
+| 其他由客户端先发送数据的 TCP 协议 | 目标 IP/端口 | 连接 |
+
+NetworkProxy 主要支持 HTTP/HTTPS 以及其他由客户端先发送数据的 TCP 协议。**当前不支持由服务端先发送数据的协议。** 例如，MySQL 或 SMTP 客户端等待服务端发送问候消息时，代理也在等待客户端发送首批数据以识别协议并执行访问控制，连接可能因此超时。
 
 NetworkProxy 不检查 UDP/QUIC，也不是 DNS 策略引擎。它不提供请求体分类、提示词注入检测或业务进程级归因。其他流量路径需要相应网络和容器控制，详见[安全与兼容性](security-and-compatibility.md)。
 

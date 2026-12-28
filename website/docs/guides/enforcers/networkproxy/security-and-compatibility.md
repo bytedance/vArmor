@@ -18,6 +18,7 @@ Do not give business containers `NET_ADMIN` or the ability to switch to the exem
 
 - Redirection is in the Pod network namespace, not a private namespace for each container. Do not infer per-container network enforcement from `spec.target.containers`.
 - TCP is redirected; UDP, including ordinary UDP DNS and QUIC/HTTP/3, is not inspected by this enforcer.
+- Check which side sends the first application data before enabling redirection. An explicit TCP allow rule cannot make a server-first handshake work. For MySQL or SMTP, test the application handshake even if the TCP connection succeeds.
 - Loopback destinations and proxy-UID traffic are deliberately exempt. NetworkProxy is not an all-egress firewall.
 - Use a separate Pod network namespace. Do not deploy this guide's injection with `hostNetwork: true`; its redirection design is not a node-wide network policy mechanism.
 - Protect proxy admin access. Local non-proxy traffic to the configured admin port is dropped by the init rules; do not assume that alone isolates every sidecar admin endpoint from other Pods.

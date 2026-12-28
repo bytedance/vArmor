@@ -52,7 +52,7 @@ The destination IP, TLS SNI and protocol determine whether traffic is intercepte
 | TLS with a configured DNS SNI, including at a configured MITM IP | Decrypt HTTPS for that DNS name and apply HTTP rules |
 | TLS to a configured MITM IP without SNI | Decrypt HTTPS for that IP and apply HTTP rules |
 | TLS outside applicable MITM scope | TLS passthrough rules; encrypted HTTP remains invisible |
-| Non-HTTP, non-TLS TCP | TCP rules |
+| Client-first TCP without HTTP or TLS | TCP rules |
 
 ## Domain-fronting boundary
 

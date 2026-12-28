@@ -5,7 +5,8 @@ This website is built using [Docusaurus](https://docusaurus.io/), a modern stati
 ### Installation
 
 Use npm 11.12.0 and Node.js 22.23.4, as declared in `package.json` and
-`.node-version`. The supported Node.js range is 20.17+ (20.x) or 22.9+.
+`.node-version`. The supported Node.js range is 20.19+ (20.x) or 22.12+.
+These versions can load the updated ESM parsers from CommonJS by default.
 Run these commands from `website/`:
 
 ```bash
@@ -66,10 +67,17 @@ Keep all direct `@docusaurus/*` packages at the same exact version. The npm
 | Dependency | Override | Reason |
 | --- | --- | --- |
 | `serialize-javascript` | `7.1.3` | Fix CPU exhaustion and function serialization XSS advisories. |
-| `docusaurus-plugin-llms` → `minimatch`, `yaml` | `9.0.7`, `2.8.3` | Replace the plugin's exact vulnerable pins without downgrading the plugin. |
+| `docusaurus-plugin-llms` → `minimatch`, `yaml` | `11.0.23`, `2.8.3` | Replace the plugin's exact vulnerable pins without downgrading the plugin. |
 | `@docusaurus/core` → `tinypool` | `2.1.2` | Fix prototype-pollution gadget advisories. |
 | `@coze/api`, `sockjs` → `uuid` | `11.1.1` | Fix buffer bounds checking while retaining CommonJS support. |
-| `postcss-selector-parser` | `7.1.7` | Fix quadratic selector parsing; use an unconditional override for npm 10/11 compatibility. |
+| `postcss-selector-parser` | `7.2.1` | Fix quadratic selector parsing. |
+| `css-what`, `parse5` | `8.1.0`, `8.1.1` | Update the CSS and HTML parsers used during builds. |
+| `websocket-driver` | `0.8.3` | Use the patched driver for the development server. |
+| `domutils` | `plugins/domutils-compat` | Use upstream `domutils` 4.1.2 and restore its former node predicates from `domhandler`. |
+
+The local adapter keeps the blog feed and SVG selectors working with the
+patched DOM traversal functions. Remove it when `cheerio-select` and all
+installed versions of `css-select` support `domutils` 4 directly.
 
 Do not apply `npm audit fix --force` blindly: it can downgrade
 `docusaurus-plugin-llms` and break the Markdown paths expected by our adapter.

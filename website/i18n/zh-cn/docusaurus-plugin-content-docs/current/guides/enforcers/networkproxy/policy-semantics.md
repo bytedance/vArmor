@@ -52,7 +52,7 @@ Host/SNI 匹配忽略大小写，支持精确名称与通配后缀；`*.example.
 | 使用已配置 DNS SNI 的 TLS，包括目标也是 MITM IP | 按 DNS 名称解密 HTTPS 并执行 HTTP 规则 |
 | 发往 MITM IP 且无 SNI 的 TLS | 按 IP 解密 HTTPS 并执行 HTTP 规则 |
 | 不在适用 MITM 范围内的 TLS | TLS 透传；加密 HTTP 不可见 |
-| 非 HTTP、非 TLS 的 TCP | TCP 规则 |
+| 客户端先发送数据的 TCP 流量（不含 HTTP 和 TLS） | TCP 规则 |
 
 ## 域前置缓解边界 {#domain-fronting-boundary}
 
