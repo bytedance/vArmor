@@ -221,13 +221,7 @@ func buildNativePatch(obj interface{}, request *admissionv1.AdmissionRequest, en
 	hasNetworkProxy := e&varmortypes.NetworkProxy != 0
 	appsAdmission := request != nil && isAppsWorkload(request) &&
 		(request.Operation == admissionv1.Create || request.Operation == admissionv1.Update)
-	// A marker alone must not exempt a same-named application. A real
-	// proxy owned by another profile is still excluded from app patches.
-	owner, managed := strings.CutPrefix(marker, "localhost/")
-	if !managed {
-		owner = profileName
-	}
-	skipProxySidecar := hasNetworkProxy && appsAdmission && proxySidecarIndex(&ref.Template.Spec, owner) >= 0
+	skipProxySidecar := appsAdmission && shouldSkipProxySidecar(ref.Template, e, profileName)
 	restoreProxy := skipProxySidecar && !marked && request.Operation == admissionv1.Update
 	managedProxy := hasNetworkProxy && marker == "localhost/"+profileName
 
@@ -298,6 +292,19 @@ type mutationTemplate struct {
 	workload.PodTemplateRef
 	raw          map[string]any
 	restoreProxy bool
+}
+
+// Check each template independently. A proxy owned by another profile must
+// also be skipped, but a marker alone cannot exempt a same-named application.
+func shouldSkipProxySidecar(tpl *corev1.PodTemplateSpec, e varmortypes.Enforcer, profileName string) bool {
+	if e&varmortypes.NetworkProxy == 0 {
+		return false
+	}
+	owner, managed := strings.CutPrefix(tpl.Annotations[proxyMarker], "localhost/")
+	if !managed {
+		owner = profileName
+	}
+	return proxySidecarIndex(&tpl.Spec, owner) >= 0
 }
 
 // buildPodTemplatePatch renders the per-container injection operations
