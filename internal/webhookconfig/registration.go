@@ -54,11 +54,12 @@ type Register struct {
 	vwcLister            admlisters.ValidatingWebhookConfigurationLister
 	vwcListerSynced      func() bool
 	managerIP            string
-	timeoutSeconds       int32
+	timeoutSeconds       int
 	inContainer          bool
 	stopCh               <-chan struct{}
 	createDefaultWebhook chan string
 	registry             *workload.Registry
+	adapterConfig        map[string]workload.WorkloadAdapterConfig
 	log                  logr.Logger
 }
 
@@ -74,10 +75,11 @@ func NewRegister(
 	mwcInformer adminformers.MutatingWebhookConfigurationInformer,
 	vwcInformer adminformers.ValidatingWebhookConfigurationInformer,
 	managerIP string,
-	webhookTimeout int32,
+	webhookTimeout int,
 	inContainer bool,
 	stopCh <-chan struct{},
 	workloadRegistry *workload.Registry,
+	adapterConfig map[string]workload.WorkloadAdapterConfig,
 	log logr.Logger) *Register {
 
 	register := &Register{
@@ -97,6 +99,7 @@ func NewRegister(
 		vwcListerSynced:      vwcInformer.Informer().HasSynced,
 		stopCh:               stopCh,
 		registry:             workloadRegistry,
+		adapterConfig:        adapterConfig,
 		log:                  log.WithName("Register"),
 	}
 
@@ -105,6 +108,11 @@ func NewRegister(
 
 // Register clean up the old webhooks and re-creates admission webhooks configs on cluster
 func (wrc *Register) Register() error {
+	// Recheck before deletion: the cached API server version can change after startup.
+	if err := wrc.ValidateConfig(); err != nil {
+		return err
+	}
+
 	wrc.removeWebhookConfigurations()
 
 	certProps, err := varmortls.GetTLSCertProps(wrc.clientConfig)
@@ -171,36 +179,65 @@ func (wrc *Register) createResourceMutatingWebhookConfiguration(caData []byte) e
 	return nil
 }
 
+type builtinWebhookSpec struct {
+	configKey  string
+	name       string
+	rule       admissionregistrationapi.Rule
+	operations []admissionregistrationapi.OperationType
+}
+
+// builtinWebhookSpecs lists native entries in render order. The workload
+// entry shares one override across the three apps kinds.
+func builtinWebhookSpecs() []builtinWebhookSpec {
+	createUpdate := []admissionregistrationapi.OperationType{
+		admissionregistrationapi.Create, admissionregistrationapi.Update,
+	}
+	createOnly := []admissionregistrationapi.OperationType{admissionregistrationapi.Create}
+	return []builtinWebhookSpec{
+		{
+			configKey:  "apps",
+			name:       config.MutatingWorkloadWebhookName,
+			rule:       workloadResourceWebhookRule(),
+			operations: createUpdate,
+		},
+		{
+			configKey:  "pod",
+			name:       config.MutatingPodWebhookName,
+			rule:       podResourceWebhookRule(),
+			operations: createOnly,
+		},
+	}
+}
+
 func (wrc *Register) generateMutatingWebhookConfig(
 	name string,
 	clientConfig admissionregistrationapi.WebhookClientConfig,
 	reinvocationPolicy admissionregistrationapi.ReinvocationPolicyType) *admissionregistrationapi.MutatingWebhookConfiguration {
 
+	custom := wrc.customAdapterWebhooks(clientConfig, reinvocationPolicy)
+	specs := builtinWebhookSpecs()
+	webhooks := make([]admissionregistrationapi.MutatingWebhook, 0, len(specs)+len(custom))
+	for _, spec := range specs {
+		candidate := wrc.resolveWebhook(spec.configKey, spec.name, workload.WebhookOptions{})
+		if candidate.disabled {
+			continue
+		}
+		webhooks = append(webhooks, generateMutatingWebhook(
+			candidate.name,
+			clientConfig,
+			spec.operations,
+			spec.rule,
+			candidate.settings,
+			reinvocationPolicy,
+		))
+	}
+	webhooks = append(webhooks, custom...)
+
 	return &admissionregistrationapi.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name,
 		},
-		Webhooks: append(
-			[]admissionregistrationapi.MutatingWebhook{
-				generateMutatingWebhook(
-					config.MutatingWorkloadWebhookName,
-					clientConfig,
-					[]admissionregistrationapi.OperationType{admissionregistrationapi.Create, admissionregistrationapi.Update},
-					workloadResourceWebhookRule(),
-					wrc.timeoutSeconds,
-					reinvocationPolicy,
-				),
-				generateMutatingWebhook(
-					config.MutatingPodWebhookName,
-					clientConfig,
-					[]admissionregistrationapi.OperationType{admissionregistrationapi.Create},
-					podResourceWebhookRule(),
-					wrc.timeoutSeconds,
-					reinvocationPolicy,
-				),
-			},
-			wrc.customAdapterWebhooks(clientConfig, reinvocationPolicy)...,
-		),
+		Webhooks: webhooks,
 	}
 }
 
@@ -209,11 +246,10 @@ func generateMutatingWebhook(
 	clientConfig admissionregistrationapi.WebhookClientConfig,
 	operationTypes []admissionregistrationapi.OperationType,
 	rule admissionregistrationapi.Rule,
-	timeoutSeconds int32,
+	settings admissionSettings,
 	reinvocationPolicy admissionregistrationapi.ReinvocationPolicyType,
 ) admissionregistrationapi.MutatingWebhook {
 
-	failurePolicy := admissionregistrationapi.Ignore
 	selector := metav1.LabelSelector{
 		MatchLabels: config.WebhookSelectorLabel,
 	}
@@ -228,12 +264,13 @@ func generateMutatingWebhook(
 				Rule:       rule,
 			},
 		},
-		FailurePolicy:           &failurePolicy,
+		FailurePolicy:           &settings.failurePolicy,
 		ObjectSelector:          &selector,
 		SideEffects:             &sideEffect,
-		TimeoutSeconds:          &timeoutSeconds,
+		TimeoutSeconds:          &settings.timeoutSeconds,
 		AdmissionReviewVersions: []string{"v1"},
 		ReinvocationPolicy:      &reinvocationPolicy,
+		MatchConditions:         settings.matchConditions,
 	}
 }
 
@@ -297,7 +334,7 @@ func (wrc *Register) createPolicyValidatingWebhookConfiguration(caData []byte) e
 func (wrc *Register) generateValidatingWebhookConfig(name string, clientConfig admissionregistrationapi.WebhookClientConfig) *admissionregistrationapi.ValidatingWebhookConfiguration {
 	failurePolicy := admissionregistrationapi.Ignore
 	sideEffect := admissionregistrationapi.SideEffectClassNone
-	timeoutSeconds := wrc.timeoutSeconds
+	timeoutSeconds := int32(wrc.timeoutSeconds)
 
 	return &admissionregistrationapi.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{

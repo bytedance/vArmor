@@ -231,6 +231,22 @@ manager:
 
   args: []
 
+  # Webhook overrides read at manager startup. Keys: apps (Deployment,
+  # StatefulSet, DaemonSet), pod, or a registered custom
+  # <api-group>/<plural-resource> shared by all served versions.
+  # Fields: enabled, failurePolicy (Ignore|Fail), timeoutSeconds (1-30),
+  # matchConditions (Kubernetes >= 1.30). An empty map keeps the defaults.
+  # Example:
+  # workloadAdapterConfig:
+  #   apps:
+  #     failurePolicy: Fail
+  #     timeoutSeconds: 10
+  #   widgets.example.com/widgets:
+  #     matchConditions:
+  #       - name: only-target-namespace
+  #         expression: "request.namespace == 'target-ns'"
+  workloadAdapterConfig: {}
+
   bpfLsmEnforcer:
     args:
     - --enableBpfEnforcer

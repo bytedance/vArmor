@@ -124,7 +124,7 @@ var (
 	// MutatingWorkloadWebhookName is the name of workload resource mutating webhook
 	MutatingWorkloadWebhookName = "mutateworkload.varmor.org"
 
-	// MutatingWorkloadWebhookName is the name of pod resource mutating webhook
+	// MutatingPodWebhookName is the name of pod resource mutating webhook
 	MutatingPodWebhookName = "mutatepod.varmor.org"
 
 	// MutatingWebhookServicePath is the path for mutation webhook
