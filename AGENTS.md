@@ -74,7 +74,7 @@ Three groups separated by blank lines, alphabetically sorted within each:
 
 - `logr.Logger` for structured logging (pass as struct field)
 - Levels: `log.Info()`, `log.Error()`, `log.V(3).Info()` for debug
-- `zerolog.Logger` for audit events (in `pkg/auditor/`)
+- `zerolog.Logger` for audit events (in `internal/auditor/`)
 
 ## Testing Instructions
 
@@ -179,7 +179,7 @@ Combinations: AppArmorBPF, AppArmorSeccomp, BPFSeccomp, AppArmorBPFSeccomp...
 | Node agent | `internal/agent/` | Per-node enforcement |
 | Profile builders | `internal/profile/` | AppArmor/BPF/Seccomp profile generation |
 | eBPF enforcers | `pkg/lsm/bpfenforcer/`, `pkg/processtracer/` | LSM programs |
-| Audit | `pkg/auditor/` | Event collection |
+| Audit | `internal/auditor/` | Event collection |
 | CRD types | `apis/varmor/v1beta1/` | API definitions |
 | Generated client | `pkg/client/` | Typed clientset, informers, listers |
 | NetworkProxy orchestration | `internal/networkproxy/networkproxy.go` | Secret lifecycle |
