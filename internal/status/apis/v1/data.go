@@ -148,7 +148,7 @@ func (m *StatusManager) syncData(behaviorData varmortypes.BehaviorData) error {
 	// Capture the round before storage I/O so a reset invalidates this projection.
 	statusKey, err := generateModelingStatusKey(&behaviorData)
 	if err != nil {
-		logger.Error(err, "generatemodelingStatusKey()", "behavior data", behaviorData)
+		logger.Error(err, "generateModelingStatusKey()", "behavior data", behaviorData)
 		return nil
 	}
 	modelingStatus, err := m.projectModelingReport(statusKey, &behaviorData)
@@ -161,7 +161,7 @@ func (m *StatusManager) syncData(behaviorData varmortypes.BehaviorData) error {
 		return nil // The policy was deleted or its modeling round was reset while this item was queued.
 	}
 
-	// Merge the behavior data into the ArmorProfileModel objet
+	// Merge the behavior data into the ArmorProfileModel object
 	apm, err := varmorapm.RetrieveArmorProfileModel(m.varmorInterface, behaviorData.Namespace, behaviorData.ProfileName, true, logger)
 	if err != nil {
 		logger.Error(err, "varmorapm.RetrieveArmorProfileModel()")
@@ -188,7 +188,7 @@ func (m *StatusManager) syncData(behaviorData varmortypes.BehaviorData) error {
 	if complete {
 		oldProfile := apm.Data.Profile.DeepCopy()
 
-		logger.Info("3.1. all modeller completed")
+		logger.Info("3.1. all modellers completed")
 
 		// Build the final AppArmor Profile
 		if apm.Data.DynamicResult.AppArmor != nil {

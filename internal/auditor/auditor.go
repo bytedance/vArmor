@@ -51,7 +51,7 @@ type Auditor struct {
 	TaskStartCh            chan varmortypes.ContainerInfo
 	TaskDeleteCh           chan varmortypes.ContainerInfo
 	TaskDeleteSyncCh       chan bool
-	mntNsIDCache           map[uint32]uint32                    // key: The init PID of contaienr, value: The mnt ns id
+	mntNsIDCache           map[uint32]uint32                    // key: The init PID of container, value: The mnt ns id
 	containerCache         map[uint32]varmortypes.ContainerInfo // key: The mnt ns id of container, value: The container information
 	// cacheMu guards mntNsIDCache and containerCache. They are written only
 	// by eventHandler on the containerd-event goroutine, but read from the
@@ -300,7 +300,7 @@ func (auditor *Auditor) snapshotAuditEventChs() []chan<- string {
 	return chs
 }
 
-// AddBehaviorEventNotifyChs add the audit event channel and bpf event channel for the subscriber
+// AddBehaviorEventNotifyChs adds the audit event channel and bpf event channel for the subscriber
 // The subscriber parameter is the name of profile
 func (auditor *Auditor) AddBehaviorEventNotifyChs(subscriber string, auditEventCh *chan string, bpfEventCh *chan BpfEvent) {
 	// Hold rateLimitMu across the whole registration so no concurrent
@@ -330,7 +330,7 @@ func (auditor *Auditor) AddBehaviorEventNotifyChs(subscriber string, auditEventC
 	}
 }
 
-// DeleteBehaviorEventNotifyCh delete the audit event channel and bpf event channel for the subscriber
+// DeleteBehaviorEventNotifyCh deletes the audit event channel and bpf event channel for the subscriber
 // The subscriber parameter is the name of profile
 func (auditor *Auditor) DeleteBehaviorEventNotifyCh(subscriber string) {
 	// Hold rateLimitMu across the whole deregistration so the count==0
