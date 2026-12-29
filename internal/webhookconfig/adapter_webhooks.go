@@ -17,6 +17,7 @@ package webhookconfig
 import (
 	"cmp"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -70,7 +71,7 @@ type webhookCandidate struct {
 func (wrc *Register) resolveWebhook(configKey, name string, defaults workload.WebhookOptions) webhookCandidate {
 	settings := admissionSettings{
 		failurePolicy:   cmp.Or(defaults.FailurePolicy, admissionregistrationapi.Ignore),
-		timeoutSeconds:  cmp.Or(defaults.TimeoutSeconds, wrc.timeoutSeconds),
+		timeoutSeconds:  cmp.Or(defaults.TimeoutSeconds, int32(wrc.timeoutSeconds)),
 		matchConditions: defaults.MatchConditions,
 	}
 	override := wrc.adapterConfig[configKey]
@@ -82,8 +83,18 @@ func (wrc *Register) resolveWebhook(configKey, name string, defaults workload.We
 	}
 }
 
-// ParseWorkloadAdapterConfig decodes YAML or JSON overrides and rejects
-// unknown fields. Entry keys are validated separately.
+type yamlTimeoutSeconds int32
+
+func (s *yamlTimeoutSeconds) UnmarshalYAML(node *yaml.Node) error {
+	// yaml.v3 truncates floats when decoding them into integer fields.
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+		return fmt.Errorf("line %d: timeoutSeconds must be an integer", node.Line)
+	}
+	return node.Decode((*int32)(s))
+}
+
+// ParseWorkloadAdapterConfig decodes a single YAML or JSON document and
+// rejects unknown fields. Entry keys are validated separately.
 func ParseWorkloadAdapterConfig(raw string) (map[string]workload.WorkloadAdapterConfig, error) {
 	cfg := make(map[string]workload.WorkloadAdapterConfig)
 	if strings.TrimSpace(raw) == "" {
@@ -91,10 +102,34 @@ func ParseWorkloadAdapterConfig(raw string) (map[string]workload.WorkloadAdapter
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(raw))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
+	var entries map[string]struct {
+		Enabled         *bool                                       `yaml:"enabled"`
+		FailurePolicy   *admissionregistrationapi.FailurePolicyType `yaml:"failurePolicy"`
+		TimeoutSeconds  *yamlTimeoutSeconds                         `yaml:"timeoutSeconds"`
+		MatchConditions []admissionregistrationapi.MatchCondition   `yaml:"matchConditions"`
+	}
+	if err := decoder.Decode(&entries); err != nil {
 		return nil, fmt.Errorf("parse --workloadAdapterConfig: %w", err)
 	}
+	if err := decoder.Decode(&yaml.Node{}); err != io.EOF {
+		if err != nil {
+			return nil, fmt.Errorf("parse --workloadAdapterConfig: %w", err)
+		}
+		return nil, fmt.Errorf("parse --workloadAdapterConfig: expected exactly one YAML document")
+	}
+	for key, entry := range entries {
+		cfg[key] = workload.WorkloadAdapterConfig{
+			Enabled:         entry.Enabled,
+			FailurePolicy:   entry.FailurePolicy,
+			TimeoutSeconds:  (*int32)(entry.TimeoutSeconds),
+			MatchConditions: entry.MatchConditions,
+		}
+	}
 	return cfg, nil
+}
+
+func validWebhookTimeout(seconds int) bool {
+	return seconds >= 1 && seconds <= 30
 }
 
 func (s admissionSettings) validate(matchConditionsSupported bool, parser func() (*cel.Env, error)) error {
@@ -103,7 +138,7 @@ func (s admissionSettings) validate(matchConditionsSupported bool, parser func()
 	default:
 		return fmt.Errorf("failurePolicy must be %q or %q, got %q", admissionregistrationapi.Ignore, admissionregistrationapi.Fail, s.failurePolicy)
 	}
-	if s.timeoutSeconds < 1 || s.timeoutSeconds > 30 {
+	if !validWebhookTimeout(int(s.timeoutSeconds)) {
 		return fmt.Errorf("timeoutSeconds must be between 1 and 30, got %d", s.timeoutSeconds)
 	}
 	if len(s.matchConditions) == 0 {
@@ -140,9 +175,13 @@ func (s admissionSettings) validate(matchConditionsSupported bool, parser func()
 	return nil
 }
 
-// validateAdapterConfig checks resolved settings before deletion. Bad settings
-// on disabled entries are reported so they can be fixed before re-enabling.
-func (wrc *Register) validateAdapterConfig() error {
+// ValidateConfig checks the global timeout and resolved webhook settings.
+// Invalid settings on disabled entries only produce warnings.
+func (wrc *Register) ValidateConfig() error {
+	// The validating webhook always uses the global timeout.
+	if !validWebhookTimeout(wrc.timeoutSeconds) {
+		return fmt.Errorf("--webhookTimeout must be between 1 and 30, got %d", wrc.timeoutSeconds)
+	}
 	matchConditionsSupported, err := utils.IsMatchConditionsSupported(config.ServerVersion)
 	if err != nil {
 		return fmt.Errorf("validate APIServer version for --workloadAdapterConfig: %w", err)

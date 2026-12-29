@@ -54,7 +54,7 @@ type Register struct {
 	vwcLister            admlisters.ValidatingWebhookConfigurationLister
 	vwcListerSynced      func() bool
 	managerIP            string
-	timeoutSeconds       int32
+	timeoutSeconds       int
 	inContainer          bool
 	stopCh               <-chan struct{}
 	createDefaultWebhook chan string
@@ -75,7 +75,7 @@ func NewRegister(
 	mwcInformer adminformers.MutatingWebhookConfigurationInformer,
 	vwcInformer adminformers.ValidatingWebhookConfigurationInformer,
 	managerIP string,
-	webhookTimeout int32,
+	webhookTimeout int,
 	inContainer bool,
 	stopCh <-chan struct{},
 	workloadRegistry *workload.Registry,
@@ -108,8 +108,8 @@ func NewRegister(
 
 // Register clean up the old webhooks and re-creates admission webhooks configs on cluster
 func (wrc *Register) Register() error {
-	// Reject invalid overrides before deleting the existing webhooks.
-	if err := wrc.validateAdapterConfig(); err != nil {
+	// Recheck before deletion: the cached API server version can change after startup.
+	if err := wrc.ValidateConfig(); err != nil {
 		return err
 	}
 
@@ -334,7 +334,7 @@ func (wrc *Register) createPolicyValidatingWebhookConfiguration(caData []byte) e
 func (wrc *Register) generateValidatingWebhookConfig(name string, clientConfig admissionregistrationapi.WebhookClientConfig) *admissionregistrationapi.ValidatingWebhookConfiguration {
 	failurePolicy := admissionregistrationapi.Ignore
 	sideEffect := admissionregistrationapi.SideEffectClassNone
-	timeoutSeconds := wrc.timeoutSeconds
+	timeoutSeconds := int32(wrc.timeoutSeconds)
 
 	return &admissionregistrationapi.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{

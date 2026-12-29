@@ -28,6 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/version"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
@@ -138,7 +140,7 @@ func TestCustomAdapterWebhooks_MultiVersionMergesOneEntry(t *testing.T) {
 	registry := workloadtest.NewRegistry(t, v1, v2)
 	wrc := &Register{registry: registry, timeoutSeconds: 10}
 
-	require.NoError(t, wrc.validateAdapterConfig())
+	require.NoError(t, wrc.ValidateConfig())
 	entries := wrc.customAdapterWebhooks(testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy)
 	require.Len(t, entries, 1, "versions of one Kind share one entry instead of colliding names")
 
@@ -385,6 +387,32 @@ widgets.example.com/widgets:
 		assert.Equal(t, int32(7), *cfg["apps"].TimeoutSeconds)
 	})
 
+	t.Run("single document with end marker is accepted", func(t *testing.T) {
+		cfg, err := ParseWorkloadAdapterConfig("---\npod:\n  timeoutSeconds: 1\n...\n# end\n")
+		require.NoError(t, err)
+		require.NotNil(t, cfg["pod"].TimeoutSeconds)
+		assert.Equal(t, int32(1), *cfg["pod"].TimeoutSeconds)
+	})
+
+	for _, tt := range []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{"second document", "pod: {}\n---\napps: {}\n", "exactly one YAML document"},
+		{"empty second document", "pod: {}\n---\n", "exactly one YAML document"},
+		{"malformed second document", "pod: {}\n---\napps: [unclosed", "parse --workloadAdapterConfig"},
+		{"fractional YAML timeout", "pod:\n  timeoutSeconds: 1.9\n", "timeoutSeconds must be an integer"},
+		{"fractional JSON timeout", `{"pod":{"timeoutSeconds":30.5}}`, "timeoutSeconds must be an integer"},
+		{"float with integer value", "pod:\n  timeoutSeconds: 2.0\n", "timeoutSeconds must be an integer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseWorkloadAdapterConfig(tt.raw)
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, cfg)
+		})
+	}
+
 	t.Run("malformed yaml errors", func(t *testing.T) {
 		_, err := ParseWorkloadAdapterConfig("apps: [unclosed")
 		require.Error(t, err)
@@ -406,9 +434,48 @@ widgets.example.com/widgets:
 		assert.NotNil(t, cfg["apps"].MatchConditions)
 		assert.Empty(t, cfg["apps"].MatchConditions)
 	})
+
+	t.Run("null timeout inherits default", func(t *testing.T) {
+		cfg, err := ParseWorkloadAdapterConfig("pod:\n  timeoutSeconds: null\n")
+		require.NoError(t, err)
+		require.Contains(t, cfg, "pod")
+		assert.Nil(t, cfg["pod"].TimeoutSeconds)
+	})
 }
 
-func TestValidateAdapterConfig_Options(t *testing.T) {
+func TestValidateConfig_GlobalTimeoutWithOverrides(t *testing.T) {
+	withServerVersion(t, "1", "30")
+	overrides := map[string]workload.WorkloadAdapterConfig{
+		"apps": {TimeoutSeconds: ptr.To[int32](10)},
+		"pod":  {TimeoutSeconds: ptr.To[int32](10)},
+	}
+	for _, tt := range []struct {
+		timeout int64
+		valid   bool
+	}{
+		{0, false},
+		{1, true},
+		{30, true},
+		{31, false},
+		{1<<32 + 10, false}, // Would become 10 if narrowed to int32 before validation.
+	} {
+		t.Run(fmt.Sprint(tt.timeout), func(t *testing.T) {
+			timeout := int(tt.timeout)
+			if int64(timeout) != tt.timeout {
+				t.Skip("timeout cannot be represented as int on this platform")
+			}
+			wrc := &Register{timeoutSeconds: timeout, adapterConfig: overrides}
+			err := wrc.ValidateConfig()
+			if tt.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "--webhookTimeout must be between 1 and 30")
+			}
+		})
+	}
+}
+
+func TestValidateConfig_Options(t *testing.T) {
 	withServerVersion(t, "1", "30")
 	validCondition := []admissionregistrationapi.MatchCondition{{Name: "c", Expression: "true"}}
 	tooManyConditions := make([]admissionregistrationapi.MatchCondition, maxMatchConditions+1)
@@ -515,7 +582,7 @@ func TestValidateAdapterConfig_Options(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			wrc := &Register{timeoutSeconds: 10, adapterConfig: tt.cfg}
-			err := wrc.validateAdapterConfig()
+			err := wrc.ValidateConfig()
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -535,7 +602,28 @@ func withServerVersion(t *testing.T, major, minor string) {
 	t.Cleanup(func() { config.ServerVersion = original })
 }
 
-func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
+func TestRegister_RejectsVersionChangeBeforeDeletingWebhooks(t *testing.T) {
+	withServerVersion(t, "1", "30")
+	client := fake.NewSimpleClientset()
+	wrc := &Register{
+		clientConfig:      &rest.Config{Host: "https://kubernetes.example.test"},
+		mutateInterface:   client.AdmissionregistrationV1().MutatingWebhookConfigurations(),
+		validateInterface: client.AdmissionregistrationV1().ValidatingWebhookConfigurations(),
+		secretInterface:   client.CoreV1().Secrets(config.Namespace),
+		timeoutSeconds:    10,
+		inContainer:       true,
+		adapterConfig: map[string]workload.WorkloadAdapterConfig{
+			"pod": {MatchConditions: []admissionregistrationapi.MatchCondition{{Name: "example", Expression: "true"}}},
+		},
+	}
+	require.NoError(t, wrc.ValidateConfig())
+
+	withServerVersion(t, "1", "29")
+	assert.ErrorContains(t, wrc.Register(), "matchConditions requires Kubernetes 1.30 or later")
+	assert.Empty(t, client.Actions(), "registration must return before deleting either webhook")
+}
+
+func TestValidateConfig_MatchConditionsVersionGate(t *testing.T) {
 	defaultMC := []admissionregistrationapi.MatchCondition{{Name: "default-cond", Expression: "true"}}
 	adapterWithDefaultMC := widgetFake()
 	adapterWithDefaultMC.Options = workload.WebhookOptions{MatchConditions: defaultMC}
@@ -543,7 +631,7 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 	t.Run("adapter default conditions rejected on 1.29", func(t *testing.T) {
 		withServerVersion(t, "1", "29")
 		wrc := &Register{registry: workloadtest.NewRegistry(t, adapterWithDefaultMC), timeoutSeconds: 10}
-		err := wrc.validateAdapterConfig()
+		err := wrc.ValidateConfig()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "requires Kubernetes 1.30")
 	})
@@ -557,7 +645,7 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 				"widgets.example.com/widgets": {MatchConditions: []admissionregistrationapi.MatchCondition{}},
 			},
 		}
-		require.NoError(t, wrc.validateAdapterConfig())
+		require.NoError(t, wrc.ValidateConfig())
 	})
 
 	t.Run("flag conditions rejected on 1.29", func(t *testing.T) {
@@ -568,7 +656,7 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 				"pod": {MatchConditions: []admissionregistrationapi.MatchCondition{{Name: "c", Expression: "true"}}},
 			},
 		}
-		err := wrc.validateAdapterConfig()
+		err := wrc.ValidateConfig()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "matchConditions")
 	})
@@ -584,17 +672,17 @@ func TestValidateAdapterConfig_MatchConditionsVersionGate(t *testing.T) {
 				},
 			},
 		}
-		require.NoError(t, wrc.validateAdapterConfig())
+		require.NoError(t, wrc.ValidateConfig())
 	})
 
 	t.Run("conditions accepted on 1.30", func(t *testing.T) {
 		withServerVersion(t, "1", "30")
 		wrc := &Register{registry: workloadtest.NewRegistry(t, adapterWithDefaultMC), timeoutSeconds: 10}
-		require.NoError(t, wrc.validateAdapterConfig())
+		require.NoError(t, wrc.ValidateConfig())
 	})
 }
 
-func TestValidateAdapterConfig_ParsesMatchConditions(t *testing.T) {
+func TestValidateConfig_ParsesMatchConditions(t *testing.T) {
 	withServerVersion(t, "1", "30")
 	for _, tt := range []struct {
 		name       string
@@ -628,7 +716,7 @@ func TestValidateAdapterConfig_ParsesMatchConditions(t *testing.T) {
 					}},
 				},
 			}
-			err := wrc.validateAdapterConfig()
+			err := wrc.ValidateConfig()
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -639,7 +727,7 @@ func TestValidateAdapterConfig_ParsesMatchConditions(t *testing.T) {
 	}
 }
 
-func TestValidateAdapterConfig_ResolvedOptions(t *testing.T) {
+func TestValidateConfig_ResolvedOptions(t *testing.T) {
 	withServerVersion(t, "1", "30")
 	adapter := widgetFake()
 	adapter.Options = workload.WebhookOptions{
@@ -671,7 +759,7 @@ func TestValidateAdapterConfig_ResolvedOptions(t *testing.T) {
 				timeoutSeconds: 10,
 				adapterConfig:  map[string]workload.WorkloadAdapterConfig{"widgets.example.com/widgets": tt.override},
 			}
-			err := wrc.validateAdapterConfig()
+			err := wrc.ValidateConfig()
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 			} else {
@@ -688,7 +776,7 @@ func TestValidateAdapterConfig_ResolvedOptions(t *testing.T) {
 	}
 }
 
-func TestValidateAdapterConfig_AdapterNameKeyRejected(t *testing.T) {
+func TestValidateConfig_AdapterNameKeyRejected(t *testing.T) {
 	withServerVersion(t, "1", "30")
 	wrc := &Register{
 		registry:       workloadtest.NewRegistry(t, widgetFake()),
@@ -697,7 +785,7 @@ func TestValidateAdapterConfig_AdapterNameKeyRejected(t *testing.T) {
 			"widget-v1": {Enabled: ptr.To(false)},
 		},
 	}
-	err := wrc.validateAdapterConfig()
+	err := wrc.ValidateConfig()
 	require.ErrorContains(t, err, `unknown key "widget-v1"`)
 	assert.ErrorContains(t, err, "valid keys: apps, pod, widgets.example.com/widgets")
 }
@@ -725,7 +813,7 @@ func TestCustomAdapterWebhooks_GroupResourceKeyDisablesAllRegisteredVersions(t *
 					"widgets.example.com/widgets": {Enabled: ptr.To(false)},
 				},
 			}
-			require.NoError(t, wrc.validateAdapterConfig())
+			require.NoError(t, wrc.ValidateConfig())
 			assert.Empty(t, wrc.customAdapterWebhooks(testClientConfig(), admissionregistrationapi.IfNeededReinvocationPolicy))
 		})
 	}

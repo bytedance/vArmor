@@ -421,13 +421,19 @@ func main() {
 			wcFactory.Admissionregistration().V1().MutatingWebhookConfigurations(),
 			wcFactory.Admissionregistration().V1().ValidatingWebhookConfigurations(),
 			managerIP,
-			int32(webhookTimeout),
+			webhookTimeout,
 			inContainer,
 			stopCh,
 			workloadRegistry,
 			workloadAdapterConfig,
 			logger.WithName("WEBHOOK-CONFIG"),
 		)
+
+		// Reject invalid config on every replica, including standbys.
+		if err := webhookRegister.ValidateConfig(); err != nil {
+			logger.WithName("SETUP").Error(err, "webhookRegister.ValidateConfig()")
+			os.Exit(1)
+		}
 		wcFactory.Start(stopCh)
 
 		// Elect a leader to register the admission webhook configurations.
