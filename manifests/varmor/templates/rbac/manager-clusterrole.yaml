@@ -125,11 +125,21 @@ rules:
   - admissionregistration.k8s.io
   resources:
   - mutatingwebhookconfigurations
-  - validatingwebhookconfigurations
   verbs:
+  - get
+  - update
   - delete
   resourceNames:
   - varmor-resource-mutating-webhook-cfg
+- apiGroups:
+  - admissionregistration.k8s.io
+  resources:
+  - validatingwebhookconfigurations
+  verbs:
+  - get
+  - update
+  - delete
+  resourceNames:
   - varmor-policy-validating-webhook-cfg
 - apiGroups:
   - authentication.k8s.io

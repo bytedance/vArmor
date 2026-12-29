@@ -86,7 +86,7 @@ func (c *CertRenewer) ValidCert(certProps CertificateProps) (bool, error) {
 	logger := c.log.WithName("ValidCert")
 
 	secretName := GenerateRootCASecretName(certProps)
-	rootCA, err := ReadRootCASecret(c.secretInterface, secretName)
+	rootCA, err := ReadRootCASecret(context.Background(), c.secretInterface, secretName)
 	if err != nil {
 		return false, err
 	}

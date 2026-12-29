@@ -62,8 +62,8 @@ func GetTLSCertProps(configuration *rest.Config) (certProps CertificateProps, er
 }
 
 // ReadRootCASecret returns the RootCA from the pre-defined secret.
-func ReadRootCASecret(secretInterface corev1.SecretInterface, secretName string) (result []byte, err error) {
-	tlsCA, err := secretInterface.Get(context.Background(), secretName, metav1.GetOptions{})
+func ReadRootCASecret(ctx context.Context, secretInterface corev1.SecretInterface, secretName string) (result []byte, err error) {
+	tlsCA, err := secretInterface.Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}

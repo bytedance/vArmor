@@ -20,11 +20,12 @@ package webhookconfig
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
-
 	admissionregistrationapi "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8errors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	adminformers "k8s.io/client-go/informers/admissionregistration/v1"
@@ -34,6 +35,8 @@ import (
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	admlisters "k8s.io/client-go/listers/admissionregistration/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 
 	"github.com/bytedance/vArmor/internal/config"
 	varmortls "github.com/bytedance/vArmor/internal/tls"
@@ -106,76 +109,108 @@ func NewRegister(
 	return register
 }
 
-// Register clean up the old webhooks and re-creates admission webhooks configs on cluster
-func (wrc *Register) Register() error {
-	// Recheck before deletion: the cached API server version can change after startup.
+// Register reconciles both webhook configurations without removing live registrations.
+func (wrc *Register) Register(ctx context.Context) error {
+	// Recheck before registration: the cached API server version can change after startup.
 	if err := wrc.ValidateConfig(); err != nil {
 		return err
 	}
-
-	wrc.removeWebhookConfigurations()
 
 	certProps, err := varmortls.GetTLSCertProps(wrc.clientConfig)
 	if err != nil {
 		return err
 	}
 	secretName := varmortls.GenerateRootCASecretName(certProps)
-	caData, err := varmortls.ReadRootCASecret(wrc.secretInterface, secretName)
+	caData, err := varmortls.ReadRootCASecret(ctx, wrc.secretInterface, secretName)
 	if err != nil {
-		return fmt.Errorf("unable to extract CA data from %s secret", secretName)
+		return fmt.Errorf("unable to extract CA data from %s secret: %w", secretName, err)
 	}
 
-	err = wrc.createResourceMutatingWebhookConfiguration(caData)
-	if err != nil {
-		return err
+	reinvocation := admissionregistrationapi.IfNeededReinvocationPolicy
+	if !wrc.inContainer {
+		reinvocation = admissionregistrationapi.NeverReinvocationPolicy
 	}
+	mutating := wrc.generateMutatingWebhookConfig(getResourceMutatingWebhookConfigName(wrc.inContainer),
+		wrc.webhookClientConfig(config.MutatingWebhookServicePath, caData), reinvocation)
+	validating := wrc.generateValidatingWebhookConfig(getPolicyValidatingWebhookConfigName(wrc.inContainer),
+		wrc.webhookClientConfig(config.ValidatingWebhookServicePath, caData))
 
-	err = wrc.createPolicyValidatingWebhookConfiguration(caData)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	// A rejected configuration must not block CA rotation for the other one.
+	mutatingErr := reconcileWebhookConfiguration(ctx, wrc.log, wrc.mutateInterface, mutating,
+		func(c *admissionregistrationapi.MutatingWebhookConfiguration) *[]admissionregistrationapi.MutatingWebhook {
+			return &c.Webhooks
+		})
+	validatingErr := reconcileWebhookConfiguration(ctx, wrc.log, wrc.validateInterface, validating,
+		func(c *admissionregistrationapi.ValidatingWebhookConfiguration) *[]admissionregistrationapi.ValidatingWebhook {
+			return &c.Webhooks
+		})
+	return errors.Join(mutatingErr, validatingErr)
 }
 
-func (wrc *Register) createResourceMutatingWebhookConfiguration(caData []byte) error {
-	logger := wrc.log
-
-	var cfg *admissionregistrationapi.MutatingWebhookConfiguration
-
+func (wrc *Register) webhookClientConfig(path string, caData []byte) admissionregistrationapi.WebhookClientConfig {
+	client := admissionregistrationapi.WebhookClientConfig{CABundle: caData}
 	if wrc.inContainer {
-		service := admissionregistrationapi.ServiceReference{
+		client.Service = &admissionregistrationapi.ServiceReference{
 			Namespace: config.Namespace,
 			Name:      config.WebhookServiceName,
-			Path:      &config.MutatingWebhookServicePath,
+			Path:      &path,
+			Port:      ptr.To[int32](443),
 		}
-		clientConfig := admissionregistrationapi.WebhookClientConfig{
-			Service:  &service,
-			CABundle: caData,
-		}
-		cfg = wrc.generateMutatingWebhookConfig(config.MutatingWebhookConfigurationName, clientConfig, admissionregistrationapi.IfNeededReinvocationPolicy)
-		logger.Info("MutatingWebhookConfiguration generated", "name", cfg.Name, "service", service)
 	} else {
-		url := fmt.Sprintf("https://%s:%d%s", wrc.managerIP, config.WebhookServicePort, config.MutatingWebhookServicePath)
-		clientConfig := admissionregistrationapi.WebhookClientConfig{
-			URL:      &url,
-			CABundle: caData,
-		}
-		cfg = wrc.generateMutatingWebhookConfig(config.MutatingWebhookConfigurationDebugName, clientConfig, admissionregistrationapi.NeverReinvocationPolicy)
-		logger.Info("MutatingWebhookConfiguration generated", "name", cfg.Name, "url", url)
+		client.URL = ptr.To(fmt.Sprintf("https://%s:%d%s", wrc.managerIP, config.WebhookServicePort, path))
 	}
+	return client
+}
 
-	_, err := wrc.mutateInterface.Create(context.Background(), cfg, metav1.CreateOptions{})
-	if err != nil {
-		if k8errors.IsAlreadyExists(err) {
-			logger.Info("MutatingWebhookConfiguration already exists", "name", cfg.Name)
+type webhookConfigurationClient[T metav1.Object] interface {
+	Get(context.Context, string, metav1.GetOptions) (T, error)
+	Create(context.Context, T, metav1.CreateOptions) (T, error)
+	Update(context.Context, T, metav1.UpdateOptions) (T, error)
+}
+
+// Re-read on races with another creator, updater or deleter. A successful GET
+// returns a private object with the latest resourceVersion and user metadata.
+func reconcileWebhookConfiguration[T metav1.Object, W any](
+	ctx context.Context, log logr.Logger, client webhookConfigurationClient[T], desired T, webhooks func(T) *[]W,
+) error {
+	name := desired.GetName()
+	retriable := func(err error) bool {
+		return k8errors.IsConflict(err) || k8errors.IsAlreadyExists(err) || k8errors.IsNotFound(err)
+	}
+	err := retry.OnError(retry.DefaultRetry, retriable, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := client.Get(ctx, name, metav1.GetOptions{})
+		if k8errors.IsNotFound(err) {
+			_, err = client.Create(ctx, desired, metav1.CreateOptions{})
+			if err == nil {
+				log.Info("Webhook configuration created", "name", name)
+			}
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if current.GetDeletionTimestamp() != nil {
+			return fmt.Errorf("configuration is being deleted")
+		}
+
+		// The API server may round-trip empty maps and slices as nil.
+		have, want := webhooks(current), webhooks(desired)
+		if equality.Semantic.DeepEqual(*have, *want) {
 			return nil
 		}
-		logger.Error(err, "failed to create MutatingWebhookConfiguration", "name", cfg.Name)
+		*have = *want
+		_, err = client.Update(ctx, current, metav1.UpdateOptions{})
+		if err == nil {
+			log.Info("Webhook configuration updated", "name", name)
+		}
 		return err
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile webhook configuration %q: %w", name, err)
 	}
-
-	logger.Info("MutatingWebhookConfiguration created", "name", cfg.Name)
 	return nil
 }
 
@@ -232,6 +267,16 @@ func (wrc *Register) generateMutatingWebhookConfig(
 		))
 	}
 	webhooks = append(webhooks, custom...)
+
+	// Render admissionregistration/v1 defaults explicitly so a GET after
+	// registration compares equal for both built-in and custom webhooks.
+	for i := range webhooks {
+		webhooks[i].MatchPolicy = ptr.To(admissionregistrationapi.Equivalent)
+		webhooks[i].NamespaceSelector = &metav1.LabelSelector{}
+		for j := range webhooks[i].Rules {
+			webhooks[i].Rules[j].Scope = ptr.To(admissionregistrationapi.AllScopes)
+		}
+	}
 
 	return &admissionregistrationapi.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{
@@ -290,47 +335,6 @@ func podResourceWebhookRule() admissionregistrationapi.Rule {
 	}
 }
 
-func (wrc *Register) createPolicyValidatingWebhookConfiguration(caData []byte) error {
-	logger := wrc.log
-
-	var cfg *admissionregistrationapi.ValidatingWebhookConfiguration
-
-	if wrc.inContainer {
-		service := admissionregistrationapi.ServiceReference{
-			Namespace: config.Namespace,
-			Name:      config.WebhookServiceName,
-			Path:      &config.ValidatingWebhookServicePath,
-		}
-		clientConfig := admissionregistrationapi.WebhookClientConfig{
-			Service:  &service,
-			CABundle: caData,
-		}
-		cfg = wrc.generateValidatingWebhookConfig(config.ValidatingWebhookConfigurationName, clientConfig)
-		logger.Info("ValidatingWebhookConfiguration generated", "name", cfg.Name, "service", service)
-	} else {
-		url := fmt.Sprintf("https://%s:%d%s", wrc.managerIP, config.WebhookServicePort, config.ValidatingWebhookServicePath)
-		clientConfig := admissionregistrationapi.WebhookClientConfig{
-			URL:      &url,
-			CABundle: caData,
-		}
-		cfg = wrc.generateValidatingWebhookConfig(config.ValidatingWebhookConfigurationDebugName, clientConfig)
-		logger.Info("ValidatingWebhookConfiguration generated", "name", cfg.Name, "url", url)
-	}
-
-	_, err := wrc.validateInterface.Create(context.Background(), cfg, metav1.CreateOptions{})
-	if err != nil {
-		if k8errors.IsAlreadyExists(err) {
-			logger.Info("ValidatingWebhookConfiguration already exists", "name", cfg.Name)
-			return nil
-		}
-		logger.Error(err, "failed to create ValidatingWebhookConfiguration", "name", cfg.Name)
-		return err
-	}
-
-	logger.Info("ValidatingWebhookConfiguration created", "name", cfg.Name)
-	return nil
-}
-
 func (wrc *Register) generateValidatingWebhookConfig(name string, clientConfig admissionregistrationapi.WebhookClientConfig) *admissionregistrationapi.ValidatingWebhookConfiguration {
 	failurePolicy := admissionregistrationapi.Ignore
 	sideEffect := admissionregistrationapi.SideEffectClassNone
@@ -351,6 +355,9 @@ func (wrc *Register) generateValidatingWebhookConfig(name string, clientConfig a
 					},
 				},
 				FailurePolicy:           &failurePolicy,
+				MatchPolicy:             ptr.To(admissionregistrationapi.Equivalent),
+				NamespaceSelector:       &metav1.LabelSelector{},
+				ObjectSelector:          &metav1.LabelSelector{},
 				SideEffects:             &sideEffect,
 				TimeoutSeconds:          &timeoutSeconds,
 				AdmissionReviewVersions: []string{"v1"},
@@ -361,6 +368,7 @@ func (wrc *Register) generateValidatingWebhookConfig(name string, clientConfig a
 
 func policyResourceWebhookRule() admissionregistrationapi.Rule {
 	return admissionregistrationapi.Rule{
+		Scope:       ptr.To(admissionregistrationapi.AllScopes),
 		Resources:   []string{"varmorpolicies", "varmorclusterpolicies"},
 		APIGroups:   []string{"crd.varmor.org"},
 		APIVersions: []string{"v1beta1"},
