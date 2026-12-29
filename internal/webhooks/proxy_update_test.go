@@ -261,17 +261,99 @@ func TestResourceMutation_ProxySkipBoundaries(t *testing.T) {
 	}
 }
 
-func TestBuildCustomPatch_ExistingProxySidecar(t *testing.T) {
-	obj := multiTemplateObjectWithNames(t, "web", "logger")
-	patchFor := func() string {
-		patch, err := buildCustomPatch(obj, newMultiTemplateFake(), "SeccompNetworkProxy", varmor.EnhanceProtectMode,
-			varmor.Target{Kind: multiTemplateGVK.Kind}, nil, "varmor-test-cr", varmorpolicy.AuditPolicyIdentity{}, false, true)
+func TestResourceMutation_CustomProxySidecar(t *testing.T) {
+	for _, tc := range []struct {
+		enforcer string
+		ga       bool
+		mitm     bool
+	}{
+		{"Seccomp", true, false},
+		{"BPF", true, true},
+		{"AppArmor", true, true},
+		{"AppArmor", false, false},
+	} {
+		t.Run(fmt.Sprintf("%s/GA=%t", tc.enforcer, tc.ga), func(t *testing.T) {
+			previous := varmorconfig.AppArmorGA
+			varmorconfig.AppArmorGA = tc.ga
+			t.Cleanup(func() { varmorconfig.AppArmorGA = previous })
+
+			ws := managerTestServer(multiTemplateGVK.Kind, "business")
+			ws.registry = testRegistry(t)
+			ws.bpfExclusiveMode = tc.enforcer == "BPF"
+			const key = "business/test"
+			ws.policyCacher.PolicyTargets[key] = varmor.Target{Kind: multiTemplateGVK.Kind, Name: "cr"}
+			ws.policyCacher.PolicyEnforcer[key] = tc.enforcer + "NetworkProxy"
+			if tc.mitm {
+				ws.policyCacher.PolicyProxyConfig = map[string]*varmor.NetworkProxyConfig{key: mitmConfig()}
+			}
+
+			obj := multiTemplateObjectWithNames(t, "web", "logger")
+			raw, err := json.Marshal(obj)
+			require.NoError(t, err)
+			req := &admissionv1.AdmissionRequest{
+				Name: "cr", Namespace: "business", Operation: admissionv1.Create,
+				Kind:     metav1.GroupVersionKind(multiTemplateGVK),
+				Resource: metav1.GroupVersionResource(multiTemplateGVR),
+				Object:   runtime.RawExtension{Raw: raw},
+			}
+			create := ws.resourceMutation(req)
+			require.True(t, create.Allowed)
+			injected := applyAdapterPatch(t, obj, string(create.Patch))
+			refs, err := newMultiTemplateFake().PodTemplates(injected)
+			require.NoError(t, err)
+			for _, ref := range refs {
+				require.Len(t, ref.Template.Spec.Containers, 2)
+				require.Equal(t, sidecarName, ref.Template.Spec.Containers[1].Name)
+			}
+
+			// The same template can return during CREATE reinvocation or a later UPDATE.
+			before, err := json.Marshal(injected)
+			require.NoError(t, err)
+			injected.SetLabels(map[string]string{"example": "changed"})
+			req.Object.Raw, err = json.Marshal(injected)
+			require.NoError(t, err)
+			for _, op := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update} {
+				t.Run(string(op), func(t *testing.T) {
+					next := req.DeepCopy()
+					next.Operation = op
+					if op == admissionv1.Update {
+						next.OldObject.Raw = before
+					}
+					resp := ws.resourceMutation(next)
+					require.True(t, resp.Allowed)
+					require.Contains(t, string(resp.Patch), "~1web")
+					require.Contains(t, string(resp.Patch), "~1logger")
+					require.NotContains(t, string(resp.Patch), "~1"+sidecarName)
+					after := applyAdapterPatch(t, injected, string(resp.Patch))
+					require.Equal(t, injected.Object["spec"], after.Object["spec"])
+				})
+			}
+		})
+	}
+}
+
+func TestBuildCustomPatch_ProxyIdentityPerTemplate(t *testing.T) {
+	obj := multiTemplateObjectWithNames(t, "web", sidecarName)
+	patchFor := func(enforcer string) string {
+		t.Helper()
+		patch, err := buildCustomPatch(obj, newMultiTemplateFake(), enforcer, varmor.EnhanceProtectMode,
+			varmor.Target{Kind: multiTemplateGVK.Kind}, nil, "profile", varmorpolicy.AuditPolicyIdentity{}, false, true)
 		require.NoError(t, err)
 		return patch
 	}
-	obj = applyAdapterPatch(t, obj, patchFor())
-	patch := patchFor()
-	for _, group := range []string{"a", "b"} {
-		require.Contains(t, patch, "/spec/groups/"+group+"/metadata/annotations/container.seccomp.security.beta.varmor.org~1varmor-network-proxy")
-	}
+	// Only group a receives a proxy. Group b has a same-named application.
+	obj = applyAdapterPatch(t, obj, patchFor("NetworkProxy"))
+	after := applyAdapterPatch(t, obj, patchFor("SeccompNetworkProxy"))
+	refs, err := newMultiTemplateFake().PodTemplates(after)
+	require.NoError(t, err)
+	require.Len(t, refs, 2)
+	require.Len(t, refs[0].Template.Spec.Containers, 2)
+	require.Len(t, refs[1].Template.Spec.Containers, 1)
+	require.NotNil(t, refs[0].Template.Spec.Containers[1].SecurityContext)
+	require.Nil(t, refs[0].Template.Spec.Containers[1].SecurityContext.SeccompProfile)
+	require.NotNil(t, refs[1].Template.Spec.Containers[0].SecurityContext)
+	require.NotNil(t, refs[1].Template.Spec.Containers[0].SecurityContext.SeccompProfile)
+
+	// Standalone enforcers still target every application container.
+	require.Contains(t, patchFor("Seccomp"), "/spec/groups/a/metadata/annotations/container.seccomp.security.beta.varmor.org~1"+sidecarName)
 }

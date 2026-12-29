@@ -42,6 +42,8 @@ Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态
 
 创建或更新这三种工作负载时，如果策略同时使用 NetworkProxy 和 AppArmor、BPF 或 Seccomp，Webhook 只为目标业务容器应用相应的 profile。即使其他 Webhook 修改了对象，导致 API Server 在同一次 CREATE 请求中再次调用 vArmor，vArmor 也会跳过已注入的 `varmor-network-proxy` 代理容器。
 
+对于自定义工作负载，Webhook 会逐一检查适配器返回的 Pod 模板，跳过已注入的代理。仅凭容器同名无法判定它是代理。未开启 MITM 时也会执行这项检查。
+
 ### 开启和关闭 NetworkProxy MITM
 
 创建或更新匹配的工作负载时，Webhook 按当前缓存的策略处理。即使只修改顶层 metadata，也可能改变 Pod 模板并触发滚动更新。单独编辑策略不会触发这次更新。
