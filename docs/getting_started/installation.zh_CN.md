@@ -154,15 +154,9 @@ vArmor 的 Agent 默认运行在独立的网络命名空间中，并在端口 `9
 
 在 Kubernetes 1.30 及以上版本，控制器和 Webhook 都会将容器的 AppArmor profile 设为 `Unconfined`，删除与之冲突的旧版 Kubernetes AppArmor 注解，并保留值为 `unconfined` 的注解。此覆盖只作用于实际启用 BPF 防护的目标容器。移除防护时不会恢复原来的 profile。
 
-#### 升级 AppArmor Agent
-
-请将 Agent 与镜像内的 parser 一起升级。升级前检查每个策略是否只定义了与 ArmorProfile 同名的根，确保不同策略和其他工具没有复用该名称。Agent 可以替换同名的已有根。
-
-包含子 profile 或 hat 的策略要求内核支持原子加载（`set_load`）。编译超时为 30 秒，渲染后的源文件和编译后的策略各限 16 MiB。更新被拒绝时，已加载的旧策略保持生效。冷启动时无法从不合法的 ArmorProfile 恢复旧版本。回滚到旧版 Agent 前请检查新版拒绝的策略。
-
 #### 退出时卸载 AppArmor 配置文件
 
-Agent 退出时默认保留已加载的策略。启用下列选项后，只卸载缓存中使用 AppArmor 且有对应本地源文件的 ArmorProfile 根及其子树。Agent 离线期间已删除的策略和更新时省略的旧子项可能仍在内核中。
+Agent 退出时默认保留已加载的 AppArmor profile。启用以下选项后，Agent 会在退出时卸载当前管理的 profile，前提是节点上仍有对应的策略文件。
 
 ```bash
 --set unloadAllAaProfiles.enabled=true
@@ -228,6 +222,8 @@ NetworkProxy enforcer 通过 init 容器注入 iptables 规则来透明地重定
 ## 更新
 
 如果曾为 Agent 或 Manager 配置 `serviceAccount.name` 或 `serviceAccount.create`，请在升级前移除这些设置。若已有名为 `varmor-agent` 或 `varmor-manager` 的账号，请确认它们由当前 Helm Release 管理。另请[检查 Manager 的 RBAC 权限](existing_workloads.zh_CN.md#准入与升级)。
+
+升级前，请检查[自定义 AppArmor 规则](../guides/policies_and_rules/custom_rules.zh_CN.md#apparmor-enforcer)是否定义了额外的根 profile。如果使用了 `customProfile`，其根 profile 名称必须与对应的 ArmorProfile 名称一致。
 
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \
