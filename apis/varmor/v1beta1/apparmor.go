@@ -32,8 +32,8 @@ type AppArmorProfile struct {
 	// Custom - a custom profile defined in the customProfile field will be used.
 	ProfileType ProfileType `json:"profileType"`
 	// customProfile holds the user-defined AppArmor profile content. It must be a valid profile that
-	// conforms to AppArmor syntax. If you want vArmor to apply the profile to target workloads automatically,
-	// the profile's name must match the ArmorProfile object name. For example:
+	// conforms to AppArmor syntax. Its only root must match the ArmorProfile object name.
+	// Child profiles and hats under that root are allowed. For example:
 	//
 	// abi <abi/3.0>,
 	// #include <tunables/global>

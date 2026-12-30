@@ -190,7 +190,7 @@
 | 字段 | 描述 |
 |-----|------|
 |profileType<br />*string*|ProfileType 指明将应用哪种 AppArmor 配置文件。有效选项包括：BehaviorModel - 将使用通过行为建模模式生成的配置文件。Custom - 将使用在customProfile 字段中定义的自定义配置文件。|
-|customProfile<br />*string*|可选字段。CustomProfile 保存用户定义的 AppArmor 配置文件内容。它必须是符合 AppArmor 语法的有效配置文件。如果你希望 vArmor 自动将该配置文件应用于目标工作负载，配置文件的名称必须与 ArmorProfile 对象名称匹配。例如：<br /><br /> abi \<abi/3.0\>,<br /> #include \<tunables/global\><br /> profile varmor-demo-demo-4 flags=(attach_disconnected,mediate_deleted) \{<br />\}<br /><br />配置文件名称 “varmor-demo-demo-4” 与 ArmorProfile 对象名称相同。|
+|customProfile<br />*string*|可选字段。CustomProfile 保存用户定义的 AppArmor 配置文件内容。它必须是符合 AppArmor 语法的有效配置文件。Agent 要求配置中只有一个根 profile，且名称必须与 ArmorProfile 对象名完全一致。允许该根下的子 profile 和 hat。例如：<br /><br /> abi \<abi/3.0\>,<br /> #include \<tunables/global\><br /> profile varmor-demo-demo-4 flags=(attach_disconnected,mediate_deleted) \{<br />\}<br /><br />配置文件名称 “varmor-demo-demo-4” 与 ArmorProfile 对象名称相同。|
 |appArmorRawRules<br />*[AppArmorRawRules](#apparmorrawrules) array*|可选字段。appArmorRawRules 指定自定义的 AppArmor 规则。这些规则将被添加到你指定的 AppArmor 配置文件末尾。|
 
 ### SeccompProfile

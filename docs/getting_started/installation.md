@@ -152,9 +152,15 @@ Before enabling this option, check VarmorPolicy and VarmorClusterPolicy objects 
 
 On Kubernetes 1.30 and later, both the controller and webhook set the container's AppArmor profile to `Unconfined` and remove any conflicting legacy Kubernetes AppArmor annotation. They preserve a matching `unconfined` annotation. This override applies only to target containers receiving BPF protection. It does not restore earlier profiles when protection is removed.
 
-#### Unload All AppArmor Profiles
-All AppArmor profiles managed by vArmor will not be unloaded when the Agent exits or vArmor is uninstalled.
-You can use the following option to change this behavior. Default: disabled.
+#### Upgrade the AppArmor Agent
+
+Keep the Agent and its bundled parser together. Before upgrading, check that each policy defines only the root named by its ArmorProfile and that no other policy or tool uses that name. The Agent can replace an existing root of the same name.
+
+Policies with child profiles or hats require kernel support for atomic policy loading (`set_load`). Compilation has a 30-second timeout. The rendered source and compiled policy each have a 16 MiB limit. A rejected update leaves the previous kernel policy in place, but a cold start cannot recover that version from an invalid ArmorProfile. Review rejected policies before rolling back to an older Agent.
+
+#### Unload AppArmor profiles on exit
+
+By default, the Agent keeps profiles loaded on exit. Enable the following option to unload the roots and descendants of cached AppArmor policies with a corresponding local source file. Profiles deleted while the Agent was offline and children omitted from an update may remain loaded.
 
 ```bash
 --set unloadAllAaProfiles.enabled=true

@@ -154,9 +154,15 @@ vArmor 的 Agent 默认运行在独立的网络命名空间中，并在端口 `9
 
 在 Kubernetes 1.30 及以上版本，控制器和 Webhook 都会将容器的 AppArmor profile 设为 `Unconfined`，删除与之冲突的旧版 Kubernetes AppArmor 注解，并保留值为 `unconfined` 的注解。此覆盖只作用于实际启用 BPF 防护的目标容器。移除防护时不会恢复原来的 profile。
 
-#### 卸载所有 AppArmor 配置文件
-当 Agent 退出或 vArmor 被卸载时，所有被 vArmor 管理的 AppArmor profile 都不会被自动卸载。
-您可以使用下面的选项来改变此行为。默认值：关闭。
+#### 升级 AppArmor Agent
+
+请将 Agent 与镜像内的 parser 一起升级。升级前检查每个策略是否只定义了与 ArmorProfile 同名的根，确保不同策略和其他工具没有复用该名称。Agent 可以替换同名的已有根。
+
+包含子 profile 或 hat 的策略要求内核支持原子加载（`set_load`）。编译超时为 30 秒，渲染后的源文件和编译后的策略各限 16 MiB。更新被拒绝时，已加载的旧策略保持生效。冷启动时无法从不合法的 ArmorProfile 恢复旧版本。回滚到旧版 Agent 前请检查新版拒绝的策略。
+
+#### 退出时卸载 AppArmor 配置文件
+
+Agent 退出时默认保留已加载的策略。启用下列选项后，只卸载缓存中使用 AppArmor 且有对应本地源文件的 ArmorProfile 根及其子树。Agent 离线期间已删除的策略和更新时省略的旧子项可能仍在内核中。
 
 ```bash
 --set unloadAllAaProfiles.enabled=true

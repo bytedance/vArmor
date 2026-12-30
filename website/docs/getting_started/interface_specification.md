@@ -193,7 +193,7 @@ description: The interface specification of vArmor.
 | Field | Description |
 |-------|-------------|
 |profileType<br />*string*|ProfileType indicates which kind of AppArmor profile will be applied. Valid options are: BehaviorModel - a profile generated via the BehaviorModeling mode will be used. Custom - a custom profile defined in the customProfile field will be used.|
-|customProfile<br />*string*|Optional. CustomProfile holds the user-defined AppArmor profile content. It must be a valid profile that conforms to AppArmor syntax. If you want vArmor to apply the profile to target workloads automatically, the profile's name must match the ArmorProfile object name. For example:<br /><br /> abi \<abi/3.0\>,<br /> #include \<tunables/global\><br /> profile varmor-demo-demo-4 flags=(attach_disconnected,mediate_deleted) \{<br />\}<br /><br /> The profile name "varmor-demo-demo-4" is identical to the ArmorProfile object name.|
+|customProfile<br />*string*|Optional. CustomProfile holds the user-defined AppArmor profile content. It must be a valid profile that conforms to AppArmor syntax. The Agent requires exactly one root matching the ArmorProfile object name. Only children and hats under this root are allowed. For example:<br /><br /> abi \<abi/3.0\>,<br /> #include \<tunables/global\><br /> profile varmor-demo-demo-4 flags=(attach_disconnected,mediate_deleted) \{<br />\}<br /><br /> The profile name "varmor-demo-demo-4" is identical to the ArmorProfile object name.|
 |appArmorRawRules<br />*[AppArmorRawRules](#apparmorrawrules) array*|Optional. appArmorRawRules specifies custom AppArmor rules. These rules will be added to the end of the AppArmor profile that you specified.|
 
 ### SeccompProfile
