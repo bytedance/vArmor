@@ -14,17 +14,9 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
-Helm always creates two dedicated ServiceAccounts in the installation namespace, `varmor-agent` and `varmor-manager`. Renaming the workloads does not change these identities. The former `serviceAccount.name` and `serviceAccount.create` settings for both components are ignored. Use `agent.serviceAccount.annotations` and `manager.serviceAccount.annotations` to annotate each account. Before upgrading, check that any existing accounts with these names belong to this Helm release.
+We recommend installing vArmor with Helm. Helm creates two dedicated ServiceAccounts, `varmor-agent` and `varmor-manager`. Keep both accounts exclusive to vArmor.
 
-Restrict who can create or modify workloads in this namespace, request tokens for these accounts or impersonate them. The manager uses Kubernetes TokenReview to verify status and behavior reports. It requires a Pod-bound token for `varmor-agent` in its own namespace with audience `varmor-manager`. It does not check whether the DaemonSet owns the Pod. Another Pod using the same account and audience could also submit reports.
-
-For static in-cluster deployments, use the same two account names and inject `metadata.namespace` into the manager's `POD_NAMESPACE` through the Downward API. The manager requires this variable at startup.
-
-The manager caches successful reviews for 6 hours and explicit denials for 10 minutes. Cache hits do not extend these periods. The manager may continue to accept a token after it expires or its Pod is deleted until the cached approval expires. It checks expiry on each request and removes stale entries every 5 minutes.
-
-vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.
-
-In order to install vArmor with Helm, first fetch the chart.
+First, download the Helm chart.
 
 ```
 helm pull oci://elkeid-ap-southeast-1.cr.volces.com/varmor/varmor --version 0.10.7
@@ -39,6 +31,8 @@ helm install varmor varmor-0.10.7.tgz \
 ```
 
 *You can use the domain `elkeid-cn-beijing.cr.volces.com` inside of the CN region.*
+
+If you deploy with static manifests, assign the corresponding account to each component and use the Downward API to set `POD_NAMESPACE` to the manager Pod's namespace.
 
 ## Configuration
 
@@ -225,9 +219,8 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 
 ## Upgrade
 
-Before upgrading, [check the manager account and RBAC](existing_workloads.md#admission-and-upgrades). Other clients sharing the manager's non-default account would also skip vArmor mutation on Deployment, StatefulSet and DaemonSet updates.
+Before upgrading, remove any `serviceAccount.name` and `serviceAccount.create` overrides for the agent or manager. If `varmor-agent` or `varmor-manager` already exists, check that the current Helm release owns the account. Also [check the manager’s RBAC permissions](existing_workloads.md#admission-and-upgrades).
 
-You can use helm commands to upgrade, rollback, and perform other operations.
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \
     --namespace varmor --create-namespace \
