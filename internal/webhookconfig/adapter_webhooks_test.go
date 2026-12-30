@@ -28,8 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/version"
-	"k8s.io/client-go/kubernetes/fake"
-	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
@@ -206,11 +204,11 @@ func TestGenerateMutatingWebhookConfig_AppendsCustomEntries(t *testing.T) {
 		assert.Equal(t, config.MutatingPodWebhookName, pod.Name)
 		assert.Equal(t, []admissionregistrationapi.RuleWithOperations{{
 			Operations: []admissionregistrationapi.OperationType{admissionregistrationapi.Create, admissionregistrationapi.Update},
-			Rule:       admissionregistrationapi.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"daemonsets", "deployments", "statefulsets"}},
+			Rule:       admissionregistrationapi.Rule{Scope: ptr.To(admissionregistrationapi.AllScopes), APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"daemonsets", "deployments", "statefulsets"}},
 		}}, apps.Rules)
 		assert.Equal(t, []admissionregistrationapi.RuleWithOperations{{
 			Operations: []admissionregistrationapi.OperationType{admissionregistrationapi.Create},
-			Rule:       admissionregistrationapi.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"pods"}},
+			Rule:       admissionregistrationapi.Rule{Scope: ptr.To(admissionregistrationapi.AllScopes), APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"pods"}},
 		}}, pod.Rules)
 		for _, entry := range got.Webhooks {
 			assert.Equal(t, ptr.To(admissionregistrationapi.Ignore), entry.FailurePolicy, entry.Name)
@@ -602,25 +600,16 @@ func withServerVersion(t *testing.T, major, minor string) {
 	t.Cleanup(func() { config.ServerVersion = original })
 }
 
-func TestRegister_RejectsVersionChangeBeforeDeletingWebhooks(t *testing.T) {
-	withServerVersion(t, "1", "30")
-	client := fake.NewSimpleClientset()
-	wrc := &Register{
-		clientConfig:      &rest.Config{Host: "https://kubernetes.example.test"},
-		mutateInterface:   client.AdmissionregistrationV1().MutatingWebhookConfigurations(),
-		validateInterface: client.AdmissionregistrationV1().ValidatingWebhookConfigurations(),
-		secretInterface:   client.CoreV1().Secrets(config.Namespace),
-		timeoutSeconds:    10,
-		inContainer:       true,
-		adapterConfig: map[string]workload.WorkloadAdapterConfig{
-			"pod": {MatchConditions: []admissionregistrationapi.MatchCondition{{Name: "example", Expression: "true"}}},
-		},
+func TestRegister_RejectsVersionChangeBeforeAccessingCluster(t *testing.T) {
+	wrc, client, _ := newTestRegister(t)
+	wrc.adapterConfig = map[string]workload.WorkloadAdapterConfig{
+		"pod": {MatchConditions: []admissionregistrationapi.MatchCondition{{Name: "example", Expression: "true"}}},
 	}
 	require.NoError(t, wrc.ValidateConfig())
 
 	withServerVersion(t, "1", "29")
-	assert.ErrorContains(t, wrc.Register(), "matchConditions requires Kubernetes 1.30 or later")
-	assert.Empty(t, client.Actions(), "registration must return before deleting either webhook")
+	assert.ErrorContains(t, wrc.Register(t.Context()), "matchConditions requires Kubernetes 1.30 or later")
+	assert.Empty(t, client.Actions(), "registration must return before accessing the cluster")
 }
 
 func TestValidateConfig_MatchConditionsVersionGate(t *testing.T) {

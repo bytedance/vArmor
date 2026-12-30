@@ -440,9 +440,8 @@ func main() {
 		registerWebhookConfigurations := func(ctx context.Context) {
 			// Only leader initializes the secrets of CA cert and TLS pair.
 			certManager.InitTLSPemPair()
-			// Only leader registers the MutatingWebhookConfiguration object.
-			err = webhookRegister.Register()
-			if err != nil {
+			// Stop reconciling when this instance loses leadership.
+			if err := webhookRegister.Register(ctx); err != nil && ctx.Err() == nil {
 				logger.WithName("SETUP").Error(err, "webhookRegister.Register()")
 				os.Exit(1)
 			}
