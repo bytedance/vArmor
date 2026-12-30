@@ -66,26 +66,35 @@ func NewTokenCache(log logr.Logger) *TokenCache {
 //   - authenticated is true if the token was previously validated successfully
 //   - found is true if the token exists in cache and has not expired
 func (tc *TokenCache) Get(token string) (bool, bool) {
+	return tc.getByKey(hashToken(token))
+}
+
+func (tc *TokenCache) getByKey(key string) (bool, bool) {
+	allowed, found := tc.lookup(key)
+	if found {
+		tc.RecordHit()
+	} else {
+		tc.RecordMiss()
+	}
+	return allowed, found
+}
+
+// lookup rechecks a hashed key without counting another request.
+func (tc *TokenCache) lookup(key string) (bool, bool) {
 	if tc == nil {
 		return false, false
 	}
-
-	key := hashToken(token)
 	value, ok := tc.cache.Load(key)
 	if !ok {
-		tc.RecordMiss()
 		return false, false
 	}
 
 	entry := value.(*TokenCacheEntry)
 	if time.Now().Before(entry.expires) {
-		// Cache hit
-		tc.RecordHit()
 		return entry.authenticated, true
 	}
 
 	// An expired entry requires a new TokenReview even before the next cleanup.
-	tc.RecordMiss()
 	if tc.cache.CompareAndDelete(key, entry) {
 		tc.RecordEvict()
 	}
@@ -94,6 +103,10 @@ func (tc *TokenCache) Get(token string) (bool, bool) {
 
 // Set starts a fixed lifetime for this decision. Cache hits never extend it.
 func (tc *TokenCache) Set(token string, authenticated bool) {
+	tc.setByKey(hashToken(token), authenticated)
+}
+
+func (tc *TokenCache) setByKey(key string, authenticated bool) {
 	if tc == nil {
 		return
 	}
@@ -102,7 +115,6 @@ func (tc *TokenCache) Set(token string, authenticated bool) {
 	if authenticated {
 		ttl = positiveTokenCacheTTL
 	}
-	key := hashToken(token)
 	entry := &TokenCacheEntry{
 		authenticated: authenticated,
 		expires:       time.Now().Add(ttl),

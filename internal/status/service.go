@@ -30,12 +30,10 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	authzv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	appsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
 	authnclientv1 "k8s.io/client-go/kubernetes/typed/authentication/v1"
 	authzclientv1 "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/util/retry"
 
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
@@ -79,6 +77,12 @@ func CheckAgentToken(authnInterface authnclientv1.AuthenticationV1Interface, inC
 		}
 	}
 
+	reviews := &agentTokenReviews{
+		client:   authnInterface.TokenReviews(),
+		username: agentUsername,
+		cache:    tokenCache,
+		pending:  make(map[string]*reviewWaiters),
+	}
 	return func(c *gin.Context) {
 		token := c.GetHeader("Token")
 		if token == "" {
@@ -86,56 +90,18 @@ func CheckAgentToken(authnInterface authnclientv1.AuthenticationV1Interface, inC
 			return
 		}
 
-		if authenticated, found := tokenCache.Get(token); found {
-			if authenticated {
-				c.Next()
-				return
-			}
-			c.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-
-		var result *authnv1.TokenReview
-		defaultRetry := wait.Backoff{
-			Steps:    3,
-			Duration: 500 * time.Millisecond,
-			Factor:   2.0,
-			Jitter:   0.1,
-		}
-		err := retry.OnError(defaultRetry,
-			func(err error) bool {
-				return err != nil
-			},
-			func() (err error) {
-				tr := &authnv1.TokenReview{
-					Spec: authnv1.TokenReviewSpec{
-						Token: token,
-						Audiences: []string{
-							managerAudience,
-						},
-					},
-				}
-				result, err = authnInterface.TokenReviews().Create(c.Request.Context(), tr, metav1.CreateOptions{})
-				return err
-			})
-		if err != nil {
+		ctx := c.Request.Context()
+		allowed, err := reviews.check(ctx, token)
+		switch {
+		case ctx.Err() != nil:
+			c.AbortWithStatus(http.StatusRequestTimeout)
+		case err != nil:
 			c.AbortWithStatus(http.StatusInternalServerError)
-			return
-		}
-
-		// An incomplete review must not turn into a cached denial for the full TTL.
-		if result.Status.Error != "" {
+		case !allowed:
 			c.AbortWithStatus(http.StatusUnauthorized)
-			return
+		default:
+			c.Next()
 		}
-		allowed := isAgentToken(result.Status, agentUsername)
-		tokenCache.Set(token, allowed)
-		if !allowed {
-			c.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-
-		c.Next()
 	}
 }
 

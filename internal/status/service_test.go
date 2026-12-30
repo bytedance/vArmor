@@ -88,7 +88,7 @@ func TestCheckAgentToken(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	client.PrependReactor("create", "tokenreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
 		review := action.(ktesting.CreateAction).GetObject().(*authnv1.TokenReview)
-		require.Equal(t, []string{"varmor-manager"}, review.Spec.Audiences)
+		assert.Equal(t, []string{"varmor-manager"}, review.Spec.Audiences)
 		review.Status = validAgentReview()
 		switch review.Spec.Token {
 		case "other":
@@ -99,7 +99,8 @@ func TestCheckAgentToken(t *testing.T) {
 			return true, nil, errors.New("review failed")
 		case "valid":
 		default:
-			t.Fatalf("unexpected token")
+			t.Error("unexpected token")
+			return true, nil, errors.New("unexpected token")
 		}
 		return true, review, nil
 	})
