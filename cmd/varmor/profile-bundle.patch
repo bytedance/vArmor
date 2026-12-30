@@ -1,0 +1,154 @@
+--- a/parser/parser.h
++++ b/parser/parser.h
+@@ -182,4 +182,5 @@
+ #define OPTION_REPLACE  3
+ #define OPTION_STDOUT	4
++#define OPTION_BUNDLE	6
+ #define OPTION_OFILE	5
+ 
+@@ -492,4 +493,4 @@
+ 			Profile *prof, int cache_fd);
+ extern void sd_serialize_profile(std::ostringstream &buf, Profile *prof,
+-				int flatten);
++				int flatten, std::string *emitted = nullptr);
+ extern int sd_load_buffer(int option, char *buffer, int size);
+--- a/parser/parser_main.c
++++ b/parser/parser_main.c
+@@ -126,4 +126,5 @@
+ #define ARG_PRINT_CACHE_DIR		134
+ #define ARG_ABORT_ON_ERROR		135
++#define ARG_PROFILE_BUNDLE		150
+ #define ARG_WARN			136
+ #define ARG_MAX_JOBS			137
+@@ -153,4 +154,5 @@
+ 	{"names",		0, 0, 'N'},
+ 	{"stdout",		0, 0, 'S'},
++	{"profile-bundle",	0, 0, ARG_PROFILE_BUNDLE},
+ 	{"ofile",		1, 0, 'o'},
+ 	{"match-string",	1, 0, 'm'},
+@@ -215,4 +217,5 @@
+ 	       "-N, --names		Dump names of profiles in input.\n"
+ 	       "-S, --stdout		Dump compiled profile to stdout\n"
++	       "--profile-bundle\tEmit framed, uncompressed profiles from stdin\n"
+ 	       "-o n, --ofile n		Write output to file n\n"
+ 	       "-b n, --base n		Set base dir and cwd\n"
+@@ -543,4 +546,10 @@
+ 		kernel_load = 0;
+ 		break;
++	case ARG_PROFILE_BUNDLE:
++		count++;
++		option = OPTION_BUNDLE;
++		kernel_load = 0;
++		skip_cache = 1;
++		break;
+ 	case 'S':
+ 		count++;
+@@ -822,4 +831,13 @@
+ 	}
+ 
++	if (option == OPTION_BUNDLE) {
++		if (optind != argc || binary_input || profile_ns || show_cache ||
++		    force_clear_cache || print_cache_dir || debug || dump_vars ||
++		    dump_expanded_vars || conf_verbose || names_only || preprocess_only) {
++			PERROR(_("Invalid option or file for --profile-bundle\n"));
++			exit(1);
++		}
++		jobs = 0;
++	}
+ 	if (count > 1) {
+ 		PERROR("%s: Too many actions given on the command line.\n",
+@@ -1181,4 +1199,14 @@
+ 		printf("----- Debugging built structures -----\n");
+ 		dump_policy();
++		goto out;
++	}
++
++	if (option == OPTION_BUNDLE) {
++		const uint32_t end = 0;
++		retval = fwrite("AAB1", 1, 4, stdout) == 4 ?
++			load_policy(option, nullptr, -1) : -EIO;
++		if (!retval && (fwrite(&end, sizeof(end), 1, stdout) != 1 ||
++				fflush(stdout) || ferror(stdout)))
++			retval = -EIO;
+ 		goto out;
+ 	}
+--- a/parser/parser_interface.c
++++ b/parser/parser_interface.c
+@@ -46,4 +46,6 @@
+ 			   Profile *prof, int cache_fd);
+ 
++static int write_bundle_profile(Profile *prof);
++
+ static void print_error(int error)
+ {
+@@ -90,4 +92,7 @@
+ 	int retval = 0;
+ 	int error = 0;
++
++	if (option == OPTION_BUNDLE)
++		return write_bundle_profile(prof);
+ 
+ 	PDEBUG("Serializing policy for %s.\n", prof->name);
+@@ -395,15 +400,14 @@
+ 
+ void sd_serialize_profile(std::ostringstream &buf, Profile *profile,
+-			 int flattened)
++			 int flattened, std::string *emitted)
+ {
+ 	uint64_t allowed_caps;
+ 
+ 	sd_write_struct(buf, "profile");
+-	if (flattened) {
+-		assert(profile->parent);
+-		sd_write_string(buf, profile->get_name(false).c_str(), NULL);
+-	} else {
+-		sd_write_string(buf, profile->name, NULL);
+-	}
++	assert(!flattened || profile->parent);
++	std::string name = flattened ? profile->get_name(false) : profile->name;
++	sd_write_string(buf, name.c_str(), NULL);
++	if (emitted)
++		emitted->swap(name);
+ 
+ 	/* only emit this if current kernel at least supports "create" */
+@@ -485,5 +489,6 @@
+ }
+ 
+-void sd_serialize_top_profile(std::ostringstream &buf, Profile *profile)
++void sd_serialize_top_profile(std::ostringstream &buf, Profile *profile,
++			      std::string *emitted = nullptr)
+ {
+ 	uint32_t version;
+@@ -499,6 +504,31 @@
+ 	}
+ 
+-	sd_serialize_profile(buf, profile, profile->parent ? 1 : 0);
++	sd_serialize_profile(buf, profile, profile->parent ? 1 : 0, emitted);
++}
++
++/* AAB1 records: LE32 payload size, namespace and name (NUL terminated),
++ * then the exact raw kernel record. Zero size terminates a complete set.
++ */
++static int write_bundle_profile(Profile *prof)
++{
++	std::ostringstream buf;
++	std::string name;
++	const char *ns = prof->ns ? prof->ns : "";
++
++	sd_serialize_top_profile(buf, prof, &name);
++	const std::string data = buf.str();
++	if (!buf || data.empty() || data.size() > UINT32_MAX ||
++	    name.empty() || name.size() >= UINT16_MAX || strlen(ns) >= UINT16_MAX ||
++	    (prof->ns && !*ns))
++		return -EINVAL;
++
++	const u32 len = cpu_to_le32(data.size());
++	if (fwrite(&len, sizeof(len), 1, stdout) != 1 ||
++	    fwrite(ns, strlen(ns) + 1, 1, stdout) != 1 ||
++	    fwrite(name.c_str(), name.size() + 1, 1, stdout) != 1 ||
++	    fwrite(data.data(), data.size(), 1, stdout) != 1)
++		return -EIO;
++	return load_flattened_hats(prof, OPTION_BUNDLE, nullptr, -1);
+ }
+ 
+ int __sd_serialize_profile(int option, aa_kernel_interface *kernel_interface,

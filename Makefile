@@ -159,6 +159,18 @@ test-unit: ## Run unit tests.
 	@echo "[+] Running unit tests."
 	go test ./... -coverprofile coverage.out
 
+# Exercise the exact parser and includes shipped in the dev image. The
+# container has no policy management capability or host securityfs mount.
+.PHONY: test-apparmor-image
+test-apparmor-image: ## Check the packaged AppArmor compiler without loading policy.
+	CGO_ENABLED=0 go test -c -o bin/apparmor.test ./pkg/lsm/apparmor
+	docker run --rm --network none --cap-drop ALL --user 0:0 --entrypoint /bin/sh \
+		-v "$(PWD)/bin/apparmor.test:/apparmor.test:ro" \
+		-e VARMOR_TEST_APPARMOR_PARSER=/sbin/apparmor_parser \
+		$(VARMOR_IMAGE_DEV) -ec 'cp -r /varmor/apparmor.d /etc/; \
+			echo kernel-features=/etc/apparmor.d/abi/varmor >> /etc/apparmor/parser.conf; \
+			exec /apparmor.test -test.v -test.run "^TestCompile_RealParser$$"'
+
 .PHONY: test-networkproxy-integration
 test-networkproxy-integration: ## Run local Envoy integration tests (requires ENVOY_BINARY).
 	@test -n "$(ENVOY_BINARY)" || { echo "Set ENVOY_BINARY to an Envoy executable"; exit 1; }
@@ -189,19 +201,33 @@ build: manifests generate update-mozilla-bundle build-ebpf copy-ebpf vet local #
 docker-build: docker-build-varmor-amd64 docker-build-varmor-arm64 docker-build-classifier-amd64 docker-build-classifier-arm64 ## Build container images. 
 
 .PHONY: docker-build-dev
-docker-build-dev: docker-build-varmor-amd64-dev docker-build-varmor-arm64-dev docker-build-classifier-amd64-dev docker-build-classifier-arm64-dev ## Build container images without check, only for development.
+docker-build-dev: docker-build-varmor-amd64-dev docker-build-varmor-arm64-dev docker-build-classifier-amd64-dev docker-build-classifier-arm64-dev ## Build development images.
 
 .PHONY: docker-build-dev-ci
-docker-build-dev-ci: docker-build-varmor-amd64-dev docker-build-classifier-amd64-dev docker-save-ci-dev ## Build container images without check, only for development.
+docker-build-dev-ci: docker-save-ci-dev ## Build development images.
 
 
-docker-build-varmor-amd64:
-	@echo "[+] Build varmor-amd64 image for release version"
-	@docker buildx build --file $(PWD)/$(VARMOR_PATH)/Dockerfile --tag $(VARMOR_IMAGE_AP)-amd64 --platform linux/amd64 --build-arg GITVERSION=$(GIT_VERSION) --build-arg GITCOMMIT=$(GIT_COMMIT) --build-arg BUILDDATE=$(BUILD_DATE) --load .
+# Resolve the maintenance branch once per make invocation, even with -j.
+# APPARMOR_COMMIT=<full SHA> reproduces a previous build without a lookup.
+.PHONY: apparmor-revision
+apparmor-revision:
+ifndef APPARMOR_COMMIT
+	$(eval APPARMOR_COMMIT := $(word 1,$(shell ref=$$(git ls-remote --exit-code \
+		https://gitlab.com/apparmor/apparmor.git refs/heads/apparmor-3.1) && echo "$$ref")))
+endif
+	@[[ "$(APPARMOR_COMMIT)" =~ ^[0-9a-f]{40}$$ ]] || { echo "Expected a full AppArmor commit" >&2; exit 1; }
+	@echo "[+] Using AppArmor $(APPARMOR_COMMIT)"
 
-docker-build-varmor-arm64:
-	@echo "[+] Build varmor-arm64 image for the release version"
-	@docker buildx build --file $(PWD)/$(VARMOR_PATH)/Dockerfile --tag $(VARMOR_IMAGE_AP)-arm64 --platform linux/arm64 --build-arg GITVERSION=$(GIT_VERSION) --build-arg GITCOMMIT=$(GIT_COMMIT) --build-arg BUILDDATE=$(BUILD_DATE) --load .
+docker-build-varmor-amd64 docker-build-varmor-amd64-dev: ARCH := amd64
+docker-build-varmor-arm64 docker-build-varmor-arm64-dev: ARCH := arm64
+docker-build-varmor-amd64 docker-build-varmor-arm64: IMAGE := $(VARMOR_IMAGE_AP)
+docker-build-varmor-amd64-dev docker-build-varmor-arm64-dev: IMAGE := $(VARMOR_IMAGE_DEV)
+docker-build-varmor-amd64 docker-build-varmor-arm64 docker-build-varmor-amd64-dev docker-build-varmor-arm64-dev: apparmor-revision
+	@docker buildx build --file $(PWD)/$(VARMOR_PATH)/Dockerfile \
+		--tag $(IMAGE)-$(ARCH) --platform linux/$(ARCH) \
+		--build-arg APPARMOR_COMMIT=$(APPARMOR_COMMIT) \
+		--build-arg GITVERSION=$(GIT_VERSION) --build-arg GITCOMMIT=$(GIT_COMMIT) \
+		--build-arg BUILDDATE=$(BUILD_DATE) --load .
 
 docker-build-classifier-amd64:
 	@echo "[+] Build classifier-amd64 image for the release version"
@@ -210,14 +236,6 @@ docker-build-classifier-amd64:
 docker-build-classifier-arm64:
 	@echo "[+] Build classifier-arm64 image for the release version"
 	@docker buildx build --file $(PWD)/$(CLASSIFIER_PATH)/Dockerfile --tag $(CLASSIFIER_IMAGE_AP)-arm64 --platform linux/arm64 --load .
-
-docker-build-varmor-amd64-dev:
-	@echo "[+] Build varmor-amd64 image for the development version"
-	@docker buildx build --file $(PWD)/$(VARMOR_PATH)/Dockerfile --tag $(VARMOR_IMAGE_DEV)-amd64 --platform linux/amd64 --build-arg GITVERSION=$(GIT_VERSION) --build-arg GITCOMMIT=$(GIT_COMMIT) --build-arg BUILDDATE=$(BUILD_DATE) --load .
-
-docker-build-varmor-arm64-dev:
-	@echo "[+] Build varmor-arm64 image for the development version"
-	@docker buildx build --file $(PWD)/$(VARMOR_PATH)/Dockerfile --tag $(VARMOR_IMAGE_DEV)-arm64 --platform linux/arm64 --build-arg GITVERSION=$(GIT_VERSION) --build-arg GITCOMMIT=$(GIT_COMMIT) --build-arg BUILDDATE=$(BUILD_DATE) --load .
 
 docker-build-classifier-amd64-dev:
 	@echo "[+] Build classifier-amd64 image for the development version"
@@ -241,7 +259,7 @@ docker-build-proxy:
 	@docker buildx build --file $(PWD)/cmd/networkproxy/Dockerfile --tag $(PROXY_IMAGE_DEV)-amd64 --platform linux/amd64 --load .
 	@docker buildx build --file $(PWD)/cmd/networkproxy/Dockerfile --tag $(PROXY_IMAGE_DEV)-arm64 --platform linux/arm64 --load .
 
-docker-save-ci-dev:
+docker-save-ci-dev: docker-build-varmor-amd64-dev docker-build-classifier-amd64-dev
 	@docker tag  $(VARMOR_IMAGE_DEV)-amd64 $(VARMOR_IMAGE_DEV)
 	@docker tag  $(CLASSIFIER_IMAGE_DEV)-amd64 $(CLASSIFIER_IMAGE_DEV)
 	@echo "[+] Saving varmor-amd64 image to varmor-amd64.tar"

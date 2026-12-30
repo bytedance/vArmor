@@ -45,6 +45,9 @@ jobs:
       - name: Run build
         run: make docker-build-dev-ci
 
+      - name: Verify the packaged AppArmor compiler
+        run: make test-apparmor-image
+
       - name: Package helm chart
         run: make helm-package-dev
 
