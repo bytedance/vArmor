@@ -34,9 +34,10 @@ This file provides essential context and instructions for AI coding agents worki
 ### Development Workflow
 
 1. `make build` (if CRDs/eBPF/CA changed) or `make local` (Go-only)
-2. `./scripts/deploy_resources.sh test` - Install CRDs and resources
-3. `sudo ./bin/vArmor -kubeconfig=./varmor-manager.kubeconfig -v 3` - Run manager
-4. `sudo ./bin/vArmor -agent -kubeconfig=./varmor-agent.kubeconfig -v 3` - Run agent
+2. On AppArmor hosts, run `make local-apparmor-parser` as a regular user.
+3. `./scripts/deploy-resources.sh test` - Recreate CRDs and RBAC on a disposable test cluster only.
+4. `sudo ./bin/vArmor -kubeconfig=./varmor-manager.kubeconfig -v 3` - Run manager
+5. `sudo env PATH="$PWD/bin/apparmor:/usr/sbin:/usr/bin:/sbin:/bin" ./bin/vArmor -agent -kubeconfig=./varmor-agent.kubeconfig -v 3` - Run agent
 
 ## Code Style
 

@@ -194,6 +194,10 @@ local: ## Build local binary.
                     -X 'main.goVersion=${GO_VERSION}'" \
           $(PWD)/$(VARMOR_PATH)
 
+.PHONY: local-apparmor-parser
+local-apparmor-parser: apparmor-revision ## Build and test a private AppArmor parser for the local agent.
+	@./scripts/build-apparmor-parser.sh "$(APPARMOR_COMMIT)"
+
 .PHONY: build
 build: manifests generate update-mozilla-bundle build-ebpf copy-ebpf vet local ## Build local binary when apis or bpf code were modified.
 
