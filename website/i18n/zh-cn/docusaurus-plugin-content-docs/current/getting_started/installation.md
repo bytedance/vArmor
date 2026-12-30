@@ -17,9 +17,11 @@ description: 了解如何安装、配置、更新和卸载 vArmor。
 
 ## 安装
 
-Helm 始终为 Agent 创建专用 ServiceAccount，默认名称为 `varmor-agent`。可通过 `agent.serviceAccount.name` 自定义名称。不能使用 `default` 或 Manager 的账号。`agent.serviceAccount.create` 已移除。请限制其他工作负载使用该账号或为其申请 Token 的权限。
+Helm 在安装命名空间中固定创建两个专用 ServiceAccount，分别为 `varmor-agent` 和 `varmor-manager`。修改工作负载名称不会改变账号名。两个组件原有的 `serviceAccount.name` 和 `serviceAccount.create` 配置均不再生效。可通过 `agent.serviceAccount.annotations` 和 `manager.serviceAccount.annotations` 设置账号注解。升级前，若已有同名账号，请确认它们由当前 Helm Release 管理。
 
-集群内的 Manager 通过 Kubernetes TokenReview 验证状态和行为数据上报。Token 必须面向 `varmor-manager`，属于同一命名空间中的 Agent 专用账号，并绑定到 Pod。静态部署时，请将 Manager 的 `POD_NAMESPACE` 设为 Pod 所在命名空间，将 `VARMOR_AGENT_SERVICE_ACCOUNT` 设为 Agent 的账号名。缺少任一配置时 Manager 将无法启动。
+请限制在该命名空间中创建或修改工作负载、为这两个账号申请 Token 以及模拟这两个身份的权限。Manager 通过 Kubernetes TokenReview 验证状态和行为数据上报。Token 必须属于同一命名空间的 `varmor-agent` 账号，绑定到 Pod，且 Audience 包含 `varmor-manager`。Manager 不检查该 Pod 是否由 Agent DaemonSet 创建，因此使用相同账号和 Audience 的其他 Pod 也可能通过认证。
+
+集群内静态部署时，请使用上述固定账号名，并通过 Downward API 将 Manager Pod 的 `metadata.namespace` 注入 `POD_NAMESPACE`。缺少该变量时 Manager 无法启动。
 
 Manager 将认证成功的结果缓存 6 小时，明确拒绝的结果缓存 10 分钟。缓存命中不会延长有效期。Token 过期或绑定的 Pod 被删除后，Manager 仍可能接受该 Token，直到成功缓存到期。Manager 每 5 分钟清理一次过期记录，收到请求时会立即检查缓存是否已过期。
 

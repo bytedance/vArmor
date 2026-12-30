@@ -141,33 +141,18 @@ func setWebhookMatchLabel(webhookMatchLabel string, logger logr.Logger) {
 	}
 }
 
-// All manager replicas must use the same dedicated ServiceAccount. An external
-// kubeconfig may authenticate as a different identity than the Pod's account.
-func managerServiceAccountUsername(inContainer bool) string {
+// Use the installation namespace for both identities. An external kubeconfig
+// may authenticate as a different user and must not enable the webhook exemption.
+func serviceAccountUsernames(inContainer bool) (agentUsername, managerUsername string, err error) {
 	if !inContainer {
-		return ""
-	}
-	namespace, sa := os.Getenv("POD_NAMESPACE"), os.Getenv("VARMOR_MANAGER_SERVICE_ACCOUNT")
-	if namespace == "" || sa == "" || sa == "default" {
-		return ""
-	}
-	return "system:serviceaccount:" + namespace + ":" + sa
-}
-
-// Agent reports must come from the dedicated account in the manager's namespace.
-func agentServiceAccountUsername(inContainer bool) (string, error) {
-	if !inContainer {
-		return "", nil
+		return "", "", nil
 	}
 	namespace := os.Getenv("POD_NAMESPACE")
-	account := os.Getenv("VARMOR_AGENT_SERVICE_ACCOUNT")
-	if namespace == "" || account == "" {
-		return "", fmt.Errorf("POD_NAMESPACE and VARMOR_AGENT_SERVICE_ACCOUNT are required for agent authentication")
+	if namespace == "" {
+		return "", "", fmt.Errorf("POD_NAMESPACE is required for in-cluster authentication")
 	}
-	if account == "default" || account == os.Getenv("VARMOR_MANAGER_SERVICE_ACCOUNT") {
-		return "", fmt.Errorf("VARMOR_AGENT_SERVICE_ACCOUNT must name a dedicated agent account")
-	}
-	return "system:serviceaccount:" + namespace + ":" + account, nil
+	prefix := "system:serviceaccount:" + namespace + ":"
+	return prefix + "varmor-agent", prefix + "varmor-manager", nil
 }
 
 func main() {
@@ -357,9 +342,9 @@ func main() {
 
 	} else {
 		logger.WithName("SETUP").Info("vArmor manager startup")
-		agentUsername, err := agentServiceAccountUsername(inContainer)
+		agentUsername, managerUsername, err := serviceAccountUsernames(inContainer)
 		if err != nil {
-			logger.WithName("SETUP").Error(err, "Invalid agent identity configuration")
+			logger.WithName("SETUP").Error(err, "Invalid ServiceAccount configuration")
 			os.Exit(1)
 		}
 
@@ -501,7 +486,7 @@ func main() {
 			bpfExclusiveMode,
 			metricsModule,
 			workloadRegistry,
-			managerServiceAccountUsername(inContainer),
+			managerUsername,
 			logger.WithName("WEBHOOK-SERVER"))
 		if err != nil {
 			logger.WithName("SETUP").Error(err, "Failed to create webhook webhookServer")

@@ -14,9 +14,9 @@ The policy test writes all three workload kinds using an unstructured client. It
 
 The MITM admission test covers Deployment, StatefulSet and DaemonSet. It checks CREATE with MITM enabled and with `unconfined`, then changes the cached policy while sending metadata-only updates to a workload with a plain proxy. It repeats each transition and submits each stored template as a server-side Pod dry run to catch dangling mounts. It also persists `unconfined`, removes the annotation and reads the workload back to verify proxy ownership and MITM settings. A dry run checks restoration under Pod CPU and memory limits.
 
-The chart tests require Helm and PyYAML. They check the Pod account, both RBAC bindings and the Downward API fields for generated, custom, pre-created and default accounts. They also check that both the rendered and static roles retain `update` alongside `patch`. Run `go test ./cmd/varmor -run TestManagerServiceAccountUsername` to check how the manager handles missing identity, the default account, the default namespace and an external kubeconfig.
+The chart tests require Helm and PyYAML. They check the fixed ServiceAccounts, RBAC subjects, pre-delete Job and namespace injection even when workloads are renamed or obsolete account settings are supplied. They also check that both the rendered and static roles retain `update` alongside `patch`. Run `go test ./cmd/varmor -run TestServiceAccountUsernames` to verify namespace handling, missing configuration and external kubeconfigs.
 
-To verify a running installation, run the following checks as a user allowed to impersonate the manager. Substitute the installed account and namespace. Expect three approvals and a denial for Pods.
+To verify a running installation, run the following checks as a user allowed to impersonate the manager. Replace the namespace in the username with the installation namespace. Expect three approvals and a denial for Pods.
 
 ```bash
 manager=system:serviceaccount:varmor:varmor-manager

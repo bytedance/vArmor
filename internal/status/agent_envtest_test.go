@@ -66,7 +66,7 @@ func TestAgentReportTokenReview(t *testing.T) {
 	t.Cleanup(svc.CleanUp)
 
 	accounts := client.CoreV1().ServiceAccounts(namespace)
-	for _, account := range []string{"custom-agent", "other"} {
+	for _, account := range []string{"varmor-agent", "varmor-manager", "custom-agent"} {
 		_, err := accounts.Create(ctx, &corev1.ServiceAccount{
 			ObjectMeta: metav1.ObjectMeta{Name: account},
 		}, metav1.CreateOptions{})
@@ -93,7 +93,7 @@ func TestAgentReportTokenReview(t *testing.T) {
 			}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			want := http.StatusUnauthorized
-			if account == "custom-agent" && tc.binding != nil && tc.audience == managerAudience {
+			if account == "varmor-agent" && tc.binding != nil && tc.audience == managerAudience {
 				want = http.StatusOK
 			}
 			for _, path := range []string{config.StatusSyncPath, config.DataSyncPath} {

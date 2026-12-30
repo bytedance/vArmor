@@ -91,15 +91,9 @@ app.kubernetes.io/name: {{ include "varmor.name" . }}
 app.kubernetes.io/component: {{ include "varmor.manager.fullname" . }}
 {{- end }}
 
-{{/*
-Create the name of the service account for varmor-manager to use
-*/}}
+{{/* Keep this identity independent of the workload name. */}}
 {{- define "varmor.manager.serviceAccountName" -}}
-{{- if .Values.manager.serviceAccount.create }}
-{{- default (include "varmor.manager.fullname" .) .Values.manager.serviceAccount.name }}
-{{- else }}
-{{- default "default" .Values.manager.serviceAccount.name }}
-{{- end }}
+varmor-manager
 {{- end }}
 
 {{/*
@@ -125,15 +119,9 @@ app.kubernetes.io/name: {{ include "varmor.name" . }}
 app.kubernetes.io/component: {{ include "varmor.agent.fullname" . }}
 {{- end }}
 
-{{/*
-Create the name of the service account for varmor-agent to use
-*/}}
+{{/* Keep this identity independent of the workload name. */}}
 {{- define "varmor.agent.serviceAccountName" -}}
-{{- $account := default (include "varmor.agent.fullname" .) .Values.agent.serviceAccount.name -}}
-{{- if or (eq $account "default") (eq $account (include "varmor.manager.serviceAccountName" .)) -}}
-{{- fail "agent.serviceAccount.name must be a dedicated account distinct from default and the manager account" -}}
-{{- end -}}
-{{- $account -}}
+varmor-agent
 {{- end }}
 
 {{/*

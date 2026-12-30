@@ -17,9 +17,11 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
-Helm always creates a dedicated ServiceAccount for the agent. Set `agent.serviceAccount.name` to override the default `varmor-agent`. The chart rejects `default` and the manager's account. The `agent.serviceAccount.create` option has been removed. Restrict who can run workloads as this account or request tokens for it.
+Helm always creates two dedicated ServiceAccounts in the installation namespace, `varmor-agent` and `varmor-manager`. Renaming the workloads does not change these identities. The former `serviceAccount.name` and `serviceAccount.create` settings for both components are ignored. Use `agent.serviceAccount.annotations` and `manager.serviceAccount.annotations` to annotate each account. Before upgrading, check that any existing accounts with these names belong to this Helm release.
 
-The in-cluster manager verifies status and behavior reports through Kubernetes TokenReview. It requires a Pod-bound token for the agent account in its namespace with audience `varmor-manager`. For static deployments, set `POD_NAMESPACE` to the manager Pod's namespace and `VARMOR_AGENT_SERVICE_ACCOUNT` to the agent account name. The manager cannot start if either value is missing.
+Restrict who can create or modify workloads in this namespace, request tokens for these accounts or impersonate them. The manager uses Kubernetes TokenReview to verify status and behavior reports. It requires a Pod-bound token for `varmor-agent` in its own namespace with audience `varmor-manager`. It does not check whether the DaemonSet owns the Pod. Another Pod using the same account and audience could also submit reports.
+
+For static in-cluster deployments, use the same two account names and inject `metadata.namespace` into the manager's `POD_NAMESPACE` through the Downward API. The manager requires this variable at startup.
 
 The manager caches successful reviews for 6 hours and explicit denials for 10 minutes. Cache hits do not extend these periods. The manager may continue to accept a token after it expires or its Pod is deleted until the cached approval expires. It checks expiry on each request and removes stale entries every 5 minutes.
 

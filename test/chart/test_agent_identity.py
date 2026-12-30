@@ -24,46 +24,33 @@ CHART = Path(__file__).resolve().parents[2] / "manifests/varmor"
 
 class AgentIdentityTest(unittest.TestCase):
     def test_chart_wires_dedicated_account(self):
-        for options, namespace, account in [
+        for settings, namespace, workload in [
             ([], "demo", "varmor-agent"),
-            (["--set", "agent.serviceAccount.create=false"], "demo", "varmor-agent"),
-            (["--set", "agent.serviceAccount.name=custom-agent",
-              "--set", "forceNamespace.enabled=true,forceNamespace.namespace=security"],
-             "security", "custom-agent"),
-            (["--set-string", "agent.serviceAccount.name=123"], "demo", "123"),
+            (["agent.serviceAccount.name=custom-agent"], "demo", "varmor-agent"),
+            (["agent.serviceAccount.create=false", "agent.serviceAccount.name=default"],
+             "demo", "varmor-agent"),
+            (["agent.name=node", "agent.serviceAccount.name=varmor-manager",
+              "forceNamespace.enabled=true", "forceNamespace.namespace=security"],
+             "security", "varmor-node"),
         ]:
-            with self.subTest(options=options):
+            with self.subTest(settings=settings):
+                options = [arg for setting in settings for arg in ("--set", setting)]
                 output = subprocess.check_output(
                     ["helm", "template", "varmor", str(CHART), "-n", "demo", *options],
                     text=True,
                 )
                 docs = {(doc["kind"], doc["metadata"]["name"]): doc
                         for doc in yaml.safe_load_all(output) if doc}
+                account = "varmor-agent"
                 self.assertEqual(namespace, docs["ServiceAccount", account]["metadata"]["namespace"])
                 self.assertEqual(
                     [{"kind": "ServiceAccount", "name": account, "namespace": namespace}],
-                    docs["ClusterRoleBinding", "varmor-agent"]["subjects"],
+                    docs["ClusterRoleBinding", workload]["subjects"],
                 )
-                agent = docs["DaemonSet", "varmor-agent"]["spec"]["template"]["spec"]
-                self.assertEqual(account, agent["serviceAccountName"])
-                volume = next(v for v in agent["volumes"] if v["name"] == "bound-token")
+                agent = docs["DaemonSet", workload]
+                self.assertEqual(namespace, agent["metadata"]["namespace"])
+                spec = agent["spec"]["template"]["spec"]
+                self.assertEqual(account, spec["serviceAccountName"])
+                volume = next(v for v in spec["volumes"] if v["name"] == "bound-token")
                 token = volume["projected"]["sources"][0]["serviceAccountToken"]
                 self.assertEqual("varmor-manager", token["audience"])
-                manager = docs["Deployment", "varmor-manager"]
-                self.assertEqual(namespace, manager["metadata"]["namespace"])
-                env = {e["name"]: e for e in manager["spec"]["template"]["spec"]["containers"][0]["env"]}
-                self.assertEqual(account, env["VARMOR_AGENT_SERVICE_ACCOUNT"]["value"])
-
-    def test_rejects_shared_accounts(self):
-        for settings in [
-            "agent.serviceAccount.name=default",
-            "agent.serviceAccount.name=varmor-manager",
-            "manager.serviceAccount.create=false,manager.serviceAccount.name=varmor-agent",
-        ]:
-            with self.subTest(settings=settings):
-                result = subprocess.run(
-                    ["helm", "template", "varmor", str(CHART), "--set", settings],
-                    capture_output=True, text=True,
-                )
-                self.assertNotEqual(0, result.returncode)
-                self.assertIn("dedicated account", result.stderr)

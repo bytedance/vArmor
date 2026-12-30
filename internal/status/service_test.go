@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	agentUsername = "system:serviceaccount:security:custom-agent"
+	agentUsername = "system:serviceaccount:security:varmor-agent"
 	podNameKey    = "authentication.kubernetes.io/pod-name"
 	podUIDKey     = "authentication.kubernetes.io/pod-uid"
 )
@@ -65,8 +65,9 @@ func TestIsAgentToken(t *testing.T) {
 		"unauthenticated":  func(s *authnv1.TokenReviewStatus) { s.Authenticated = false },
 		"no audience":      func(s *authnv1.TokenReviewStatus) { s.Audiences = nil },
 		"wrong audience":   func(s *authnv1.TokenReviewStatus) { s.Audiences = []string{"varmor-manager-other"} },
-		"wrong namespace":  func(s *authnv1.TokenReviewStatus) { s.User.Username = "system:serviceaccount:other:custom-agent" },
-		"wrong account":    func(s *authnv1.TokenReviewStatus) { s.User.Username = "system:serviceaccount:security:other" },
+		"wrong namespace":  func(s *authnv1.TokenReviewStatus) { s.User.Username = "system:serviceaccount:other:varmor-agent" },
+		"wrong account":    func(s *authnv1.TokenReviewStatus) { s.User.Username = "system:serviceaccount:security:custom-agent" },
+		"manager account":  func(s *authnv1.TokenReviewStatus) { s.User.Username = "system:serviceaccount:security:varmor-manager" },
 		"unbound":          func(s *authnv1.TokenReviewStatus) { s.User.Extra = nil },
 		"missing pod name": func(s *authnv1.TokenReviewStatus) { delete(s.User.Extra, podNameKey) },
 		"missing pod UID":  func(s *authnv1.TokenReviewStatus) { delete(s.User.Extra, podUIDKey) },

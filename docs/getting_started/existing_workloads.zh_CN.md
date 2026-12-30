@@ -33,12 +33,12 @@
 
 ## 准入与升级
 
-1. 升级前，确保所有 manager 副本使用同一个**专用 ServiceAccount**。即使关闭存量工作负载自动更新，Webhook 也会跳过该身份对三种 `apps/v1` 主资源的**所有 UPDATE** 变异。其他使用或模拟该身份的客户端也会获得豁免。若当前共用账号，请先迁移到专用账号。
-2. Helm 默认创建 `varmor-manager` 账号。设置 `manager.serviceAccount.name=custom-manager` 可自定义账号名。若该账号已存在，再设置 `manager.serviceAccount.create=false`。这两项设置不会改变 Deployment 名称。若设置 `create=false` 却省略账号名，Helm 会将 manager 的 RBAC 权限授予该命名空间的 `default` 账号。
+1. Helm 固定创建 `varmor-manager`，供所有 Manager 副本和卸载清理 Job 使用。升级前请确认该账号由当前 Helm Release 管理或尚未创建，并确保其他工作负载不使用该账号。
+2. 即使关闭存量工作负载自动更新，Webhook 也会跳过安装命名空间中 `varmor-manager` 对这三种 `apps/v1` 主资源的**所有 UPDATE** 变异。任何使用或模拟该身份的客户端都会获得相同豁免。
 3. 先升级 manager ClusterRole，验证对三种工作负载的 `patch` 权限，并为旧版 manager 保留 `update`。证书轮换时，manager 也需要 `update` 自身 Deployment 的权限。
 4. 等所有副本升级后，再验证策略创建和删除。旧副本可能因策略缓存滞后而重新注入。
 
-Helm 通过 Downward API 读取 manager Pod 的命名空间和账号名。静态部署时，请通过 `env[].valueFrom.fieldRef.fieldPath` 将 `metadata.namespace` 和 `spec.serviceAccountName` 分别注入 `POD_NAMESPACE` 和 `VARMOR_MANAGER_SERVICE_ACCOUNT`。身份缺失、账号名为 `default` 或使用外部 kubeconfig 时不启用豁免。`default` 命名空间中的专用账号仍可获得豁免。
+集群内静态部署时，请将 Manager Pod 的 `spec.serviceAccountName` 设为 `varmor-manager`，并通过 Downward API 将 `metadata.namespace` 注入 `POD_NAMESPACE`。缺少该变量时 Manager 无法启动。使用外部 kubeconfig 时不启用豁免。
 
 创建或更新这三种工作负载时，如果策略同时使用 NetworkProxy 和 AppArmor、BPF 或 Seccomp，Webhook 只为目标业务容器应用相应的 profile。即使其他 Webhook 修改了对象，导致 API Server 在同一次 CREATE 请求中再次调用 vArmor，vArmor 也会跳过已注入的 `varmor-network-proxy` 代理容器。
 
