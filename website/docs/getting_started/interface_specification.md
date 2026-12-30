@@ -21,13 +21,13 @@ description: The interface specification of vArmor.
 |-------|-------------|
 |target<br />*[Target](#target)*|Target specifies the workloads and their containers you want to harden.|
 |policy<br />*[Policy](#policy)*|Policy specifies which enforcer, mode and rules you want to use to apply to the target.|
-|updateExistingWorkloads<br />*bool*|Optional. UpdateExistingWorkloads is used to indicate whether to perform a rolling update on target existing workloads, thus enabling or disabling the protection of the target workloads when policies are created or deleted.  (Default: false)<br /><br />Note: vArmor only performs a rolling update on Deployment, StatefulSet, or DaemonSet type workloads. If `.spec.target.kind` is Pod, you need to rebuild the Pod yourself to enable or disable protection.
+|updateExistingWorkloads<br />*bool*|Optional. When enabled, vArmor performs a rolling update on existing Deployment, StatefulSet, or DaemonSet targets when a policy is created or deleted. The manager must also have existing-workload restarts enabled. (Default: false)<br /><br />Recreate existing Pod targets yourself. For [custom resource targets](../guides/policies_and_rules/custom_workload_adapters.md#verify-conversion-and-roll-out-changes), update the parent and use its operator's rollout procedure.|
 
 ### Target
 
 | Field | Description |
 |-------|-------------|
-|kind<br />*string*|Kind is used to specify the type of workloads for the protection targets.<br />Available values: Deployment, StatefulSet, DaemonSet, Pod|
+|kind<br />*string*|The bare Kind of the target: Deployment, StatefulSet, DaemonSet, Pod, or a [custom Kind registered in the manager build](../guides/policies_and_rules/custom_workload_adapters.md#configure-the-webhook-and-write-a-policy).|
 |name<br />*string*|Optional. Name is used to specify a specific workload in the policy's namespace or all namespace.|
 |containers<br />*string array*|Optional. Containers are used to specify the names of the containers. If it is empty, sandbox protection will be enabled for all containers within the workload (excluding initContainers and ephemeralContainers).|
 |selector<br />*[LabelSelector](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#LabelSelector)*|Optional. Selector is a label selector which selects workloads in the policy's namespace or all namespace. This field follows standard label selector semantics. <br /><br />Note that the selector field and name field are mutually exclusive.|

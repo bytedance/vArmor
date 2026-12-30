@@ -123,8 +123,30 @@ vArmor 只会对包含此 label 的 Workloads 开启沙箱防护。你可以使�
 --set "manager.args={--webhookMatchLabel=KEY=VALUE}"
 ```
 
+<a id="配置变更-webhook-条目" />
+
+#### 配置变更 Webhook 条目 {#configure-mutating-webhook-entries}
+请使用均支持 `workloadAdapterConfig` 的 Helm Chart 和 Manager 镜像，例如同一源码版本中的 `manifests/varmor` Chart 和基于该版本构建的 Manager 镜像。即使替换 Manager 镜像，上文的 v0.10.7 Chart 也不会将此配置传给 Manager。
+
+使用 `manager.workloadAdapterConfig` 配置 `apps` 条目（Deployment、StatefulSet 和 DaemonSet）、`pod` 条目或已注册的自定义资源。自定义资源使用 `<api-group>/<plural-resource>` 作为键，例如 `widgets.example.com/widgets`，配置适用于该资源的所有已注册版本。Manager 在启动时读取配置。如果直接传入 `--workloadAdapterConfig`，请提供单个 YAML 或 JSON 文档。
+
+未知的配置键或已启用条目中的无效设置会导致 Manager 启动失败。即使所有变更 Webhook 条目都覆盖了超时时间，全局 `--webhookTimeout` 也必须是 1 到 30 之间的整数，因为策略校验 Webhook 仍使用它。请通过对 `MutatingWebhookConfiguration` 执行服务端 dry run 来测试新的 `matchConditions`：Kubernetes 可能拒绝通过 Manager 语法检查的表达式。更新被拒绝时，原配置仍会保留。
+
+覆盖配置按字段生效：
+
+| 设置 | 省略时 | 如何覆盖 |
+| --- | --- | --- |
+| `failurePolicy` | 沿用适配器默认值，否则为 `Ignore`。 | 设置为 `Ignore` 或 `Fail`。 |
+| `timeoutSeconds` | 沿用适配器默认值，否则使用 Manager 的 `--webhookTimeout`。 | 设置为 1 到 30 之间的整数。 |
+| `matchConditions` | 沿用适配器默认值，否则不设条件。 | 在 Kubernetes 1.30+ 上提供替换列表；用 `[]` 清空继承的条件。 |
+| `enabled` | 保留条目。 | 设置为 `false` 以省略共用条目。适配器仍保持注册，已注入的字段也不会被移除。 |
+
+例如，`--set manager.workloadAdapterConfig.pod.enabled=false` 会关闭对 Pod CREATE 请求的直接修改。`apps` 条目仍可修改工作负载模板，策略校验也仍然启用。
+
+参阅 [Widget 完整示例](../guides/policies_and_rules/custom_workload_adapters.md)，了解如何把适配器编译到 Manager、编写策略并验证发布结果。
+
 #### 禁止重启存在的工作负载
-在创建、删除策略时，vArmor 允许用户通过策略的 `.spec.updateExistingWorkloads` 字段来决定是否对目标工作负载进行滚动更新。你可以通过此选项来关闭此特性。默认值：开启。
+创建或删除策略时，`.spec.updateExistingWorkloads` 可触发已有 Deployment、StatefulSet 或 DaemonSet 目标的滚动更新。该字段不会更新 Pod 或自定义资源。以下安装选项控制 Manager 是否处理该策略字段，默认开启。
 
 ```bash
 --set restartExistWorkloads.enabled=false
@@ -243,18 +265,19 @@ helm rollback varmor -n varmor
 
 ## 卸载
 
-可以使用以下命令卸载 vArmor。
+卸载 vArmor 前，请按以下步骤操作：
+* 筛选出以自定义资源为目标，或 `.spec.policy.enforcer` 中包含 AppArmor、Seccomp 或 NetworkProxy 的 VarmorPolicy/VarmorClusterPolicy。
+* 逐个处理 VarmorPolicy/VarmorClusterPolicy 和对应的工作负载
+  * 先阻止重新注入，再移除策略中所有 enforcer 注入的设置。
+  * 当防护目标为自定义资源时，参照 [Widget 清理步骤](../guides/policies_and_rules/custom_workload_adapters.md#remove-injected-settings-before-deleting-the-policy)。
+  * 当防护目标的类型为 Deployment, StatefulSet, DaemonSet 时
+    * 恢复 Pod 模板并替换 Pod。
+  * 当防护目标的类型为 Pod 时，使用未注入的清单重建 Pod。
+  * 如果使用了 NetworkProxy，请移除注入的代理 init 容器、sidecar、卷、挂载和其他代理设置。保留策略及其 Envoy Secret，等待替换后的 Pod 就绪。
+  * 确认仍可用于创建 Pod 的模板和替换后的 Pod 不再引用策略的 profile 或 Secret，再删除策略。
+
+然后使用 Helm 卸载 vArmor：
 
 ```bash
 helm uninstall varmor -n varmor
 ```
-
-若使用了 AppArmor 和 Seccomp enforcer，请按照以下步骤卸载 vArmor
-* 筛选出所有使用 AppArmor 或 Seccomp enforcer 的 VarmorPolicy/VarmorClusterPolicy（`.spec.policy.enforcer` 中包含 AppArmor 或 Seccomp）
-* 逐个处理 VarmorPolicy/VarmorClusterPolicy 和对应的工作负载
-  * 删除 VarmorPolicy/VarmorClusterPolicy 对象
-  * 当防护目标的类型为 Deployment, StatusfulSet, DaemonSet 时
-    * 若 `.spec.updateExistingWorkloads` 为 `true`，那么你无需其他额外工作
-    * 若 `.spec.updateExistingWorkloads` 为 `false`，你需要手动删除被 vArmor 添加的 annotations、appArmorProfiles、seccompProfiles
-  * 当防护目标的类型为 Pod 时，您需要重新创建 Pod（确保 Pod 中没有被 vArmor 添加的 annotations、appArmorProfiles、seccompProfiles）
-* 通过 helm 卸载 vArmor

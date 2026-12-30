@@ -13,7 +13,7 @@ Use [Enforcers](../enforcers/index.md) to map the requirement to a supported mec
 
 ## 2. Select the workload precisely
 
-Use a namespaced `VarmorPolicy` for the first policy. Choose either `spec.target.name` or `spec.target.selector`, not both, and use a supported kind: Pod, Deployment, StatefulSet or DaemonSet. `spec.target` is immutable; changing it requires a new policy.
+Use a namespaced `VarmorPolicy` for the first policy. Choose either `spec.target.name` or `spec.target.selector`, not both. The built-in Kinds are Pod, Deployment, StatefulSet, and DaemonSet. To target a custom Kind registered in your manager build, follow the [workload adapter walkthrough](custom_workload_adapters.md#configure-the-webhook-and-write-a-policy). `spec.target` is immutable; changing it requires a new policy.
 
 For a Deployment target, the selector matches the Deployment object's `metadata.labels`, not only the labels inside its Pod template. The selected workload must also opt in with `sandbox.varmor.org/enable: "true"`. Inspect both the controller and the generated Pods when diagnosing a mismatch.
 

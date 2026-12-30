@@ -12,7 +12,7 @@ sidebar_position: 0
 
 ## 2. 准确选择工作负载 {#2-select-the-workload-precisely}
 
-首次使用命名空间级 VarmorPolicy。target.name 和 target.selector 二选一；kind 支持 Pod、Deployment、StatefulSet、DaemonSet。target 不可变，需要变更时创建新策略。
+首次使用命名空间级 `VarmorPolicy`。`spec.target.name` 和 `spec.target.selector` 二选一。内置 Kind 包括 Pod、Deployment、StatefulSet 和 DaemonSet。如需选择已注册到 Manager 构建中的自定义 Kind，请参阅[工作负载适配器示例](custom_workload_adapters.md#configure-the-webhook-and-write-a-policy)。`spec.target` 不可变；如需变更，请创建新策略。
 
 Deployment target 的 selector 匹配 Deployment 自身 metadata.labels，不只是 Pod template 的标签。目标还需设置 `sandbox.varmor.org/enable: "true"`。排查选择错误时同时检查控制器和生成的 Pod。
 

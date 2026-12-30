@@ -21,13 +21,13 @@ description: vArmor 的接口规范。
 |-----|------|
 |target<br />*[Target](#target)*|Target 指定了你想要加固的工作负载及其容器。|
 |policy<br />*[Policy](#policy)*|Policy 指定了你想要使用哪些强制访问控制器、模式，以及规则来加固目标。|
-|updateExistingWorkloads<br />*bool*|可选字段。UpdateExistingWorkloads 用于指定是否对符合条件的工作负载进行滚动更新，从而在 Policy 创建或删除时，对目标工作负载开启或关闭防护。（默认值：false）<br /><br />注意：vArmor 只会对 Deployment、StatefulSet、DaemonSet 类型的工作负载进行滚动更新，如果 `.spec.target.kind` 为 Pod，需要您自行重建 Pod 来开启或关闭防护。
+|updateExistingWorkloads<br />*bool*|可选字段。开启后，vArmor 会在创建或删除策略时，对已有的 Deployment、StatefulSet 或 DaemonSet 目标执行滚动更新。Manager 也必须开启已有工作负载重启功能。（默认值：false）<br /><br />已有的 Pod 目标需要自行重建。对于[自定义资源目标](../guides/policies_and_rules/custom_workload_adapters.md#verify-conversion-and-roll-out-changes)，请更新父资源并遵循其 Operator 的发布流程。|
 
 ### Target
 
 | 字段 | 描述 |
 |-----|------|
-|kind<br />*string*|Kind 用于指定防护目标的类型。<br />可用值: Deployment, StatefulSet, DaemonSet, Pod。|
+|kind<br />*string*|目标的 Kind（不含 API 组和版本）：Deployment、StatefulSet、DaemonSet、Pod，或[在 Manager 构建中注册的自定义 Kind](../guides/policies_and_rules/custom_workload_adapters.md#configure-the-webhook-and-write-a-policy)。|
 |name<br />*string*|可选字段。Name 用于在策略的命名空间或所有命名空间中指定特定的工作负载。|
 |containers<br />*string array*|可选字段。Containers 用于指定容器的名称。如果为空，将对工作负载内的所有容器（不包括 initContainers 和 ephemeralContainers）启用沙箱保护。|
 |selector<br />*[LabelSelector](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#LabelSelector)*|可选字段。Selector 是一个标签选择器，用于选择策略命名空间或所有命名空间中的工作负载。此字段遵循标准的标签选择器语义。<br /><br />请注意，selector 字段与 name 字段互斥。|
