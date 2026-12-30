@@ -17,7 +17,9 @@ description: 了解如何安装、配置、更新和卸载 vArmor。
 
 ## 安装
 
-vArmor 推荐使用 Helm chart 进行部署。通过 Helm 安装前，请先拉取 chart 包。
+推荐使用 Helm 安装 vArmor。Helm 会自动创建 `varmor-agent` 和 `varmor-manager` 两个专用 ServiceAccount，请勿让其他工作负载共用这两个账号。
+
+先拉取 Helm chart。
 
 ```
 helm pull oci://elkeid-ap-southeast-1.cr.volces.com/varmor/varmor --version 0.10.7
@@ -32,6 +34,8 @@ helm install varmor varmor-0.10.7.tgz \
 ```
 
 *您可以在非中国地区使用 elkeid-ap-southeast-1.cr.volces.com 域名*
+
+如果使用静态清单部署，请为 Agent 和 Manager 分别指定上述账号，并通过 Downward API 将 Manager Pod 的命名空间注入 `POD_NAMESPACE`。
 
 ## 配置选项
 
@@ -222,7 +226,7 @@ NetworkProxy enforcer 通过 init 容器注入 iptables 规则来透明地重定
 
 ## 更新
 
-你可以使用 helm 命令进行升级、回滚等操作。
+如果曾为 Agent 或 Manager 配置 `serviceAccount.name` 或 `serviceAccount.create`，请在升级前移除这些设置。若已有名为 `varmor-agent` 或 `varmor-manager` 的账号，请确认它们由当前 Helm Release 管理。
 
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \

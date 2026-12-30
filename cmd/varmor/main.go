@@ -141,17 +141,18 @@ func setWebhookMatchLabel(webhookMatchLabel string, logger logr.Logger) {
 	}
 }
 
-// All manager replicas must use the same dedicated ServiceAccount. An external
-// kubeconfig may authenticate as a different identity than the Pod's account.
-func managerServiceAccountUsername(inContainer bool) string {
+// Use the installation namespace for both identities. An external kubeconfig
+// may authenticate as a different user and must not enable the webhook exemption.
+func serviceAccountUsernames(inContainer bool) (agentUsername, managerUsername string, err error) {
 	if !inContainer {
-		return ""
+		return "", "", nil
 	}
-	namespace, sa := os.Getenv("POD_NAMESPACE"), os.Getenv("VARMOR_MANAGER_SERVICE_ACCOUNT")
-	if namespace == "" || sa == "" || sa == "default" {
-		return ""
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		return "", "", fmt.Errorf("POD_NAMESPACE is required for in-cluster authentication")
 	}
-	return "system:serviceaccount:" + namespace + ":" + sa
+	prefix := "system:serviceaccount:" + namespace + ":"
+	return prefix + "varmor-agent", prefix + "varmor-manager", nil
 }
 
 func main() {
@@ -341,6 +342,11 @@ func main() {
 
 	} else {
 		logger.WithName("SETUP").Info("vArmor manager startup")
+		agentUsername, managerUsername, err := serviceAccountUsernames(inContainer)
+		if err != nil {
+			logger.WithName("SETUP").Error(err, "Invalid ServiceAccount configuration")
+			os.Exit(1)
+		}
 
 		// leader election context
 		leaderCtx, cancel := context.WithCancel(context.Background())
@@ -480,7 +486,7 @@ func main() {
 			bpfExclusiveMode,
 			metricsModule,
 			workloadRegistry,
-			managerServiceAccountUsername(inContainer),
+			managerUsername,
 			logger.WithName("WEBHOOK-SERVER"))
 		if err != nil {
 			logger.WithName("SETUP").Error(err, "Failed to create webhook webhookServer")
@@ -499,6 +505,7 @@ func main() {
 			kubeClient.CoreV1(),
 			kubeClient.AppsV1(),
 			varmorClient.CrdV1beta1(),
+			agentUsername,
 			kubeClient.AuthenticationV1(),
 			kubeClient.AuthorizationV1(),
 			statusUpdateCycle,

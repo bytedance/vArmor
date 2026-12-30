@@ -33,12 +33,12 @@ The controller skips the entire workload and logs a conflict if another mount or
 
 ## Admission and upgrades
 
-1. Before upgrading, give all manager replicas the same **dedicated ServiceAccount**. The webhook skips mutation for **all** UPDATEs from that identity on the three `apps/v1` main resources, even when automatic workload updates are disabled. Any other client using or impersonating that account gets the same exemption. Migrate shared accounts before rollout.
-2. Helm creates `varmor-manager` by default. Set `manager.serviceAccount.name=custom-manager` to change the account name. Add `manager.serviceAccount.create=false` if that account already exists. This leaves the Deployment name unchanged. Omitting the name with `create=false` grants the manager's RBAC permissions to the namespace's `default` account.
+1. Helm creates `varmor-manager` for all manager replicas and the pre-delete cleanup Job. Before upgrading, check that this account is absent or managed by the current Helm release and that unrelated workloads do not use it.
+2. The webhook skips mutation for **all** UPDATEs from `varmor-manager` in the installation namespace on the three `apps/v1` main resources, even when automatic workload updates are disabled. Any client using or impersonating that identity gets the same exemption.
 3. Update the manager ClusterRole first. Verify `patch` on the three workload types and keep `update` for older managers. Certificate rotation also uses `update` on the manager Deployment.
 4. Wait for all replicas to upgrade before testing policy creation and deletion. An old replica with a stale policy cache could otherwise undo cleanup.
 
-The chart reads the manager Pod's namespace and account through the Downward API. For static deployments, map `metadata.namespace` to `POD_NAMESPACE` and `spec.serviceAccountName` to `VARMOR_MANAGER_SERVICE_ACCOUNT` via `env[].valueFrom.fieldRef.fieldPath`. Missing identity, the ServiceAccount named `default` or an external kubeconfig disables the exemption. A dedicated account in the `default` namespace is eligible.
+For static in-cluster deployments, set the manager Pod's `spec.serviceAccountName` to `varmor-manager` and map `metadata.namespace` to `POD_NAMESPACE` through the Downward API. The manager requires this variable at startup. Using an external kubeconfig disables the exemption.
 
 On CREATE and UPDATE of these three workloads, the webhook applies AppArmor, BPF or Seccomp alongside NetworkProxy only to targeted application containers. It skips the injected `varmor-network-proxy` sidecar even when another webhook changes the object and the API server calls vArmor again during the same CREATE request.
 

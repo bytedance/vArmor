@@ -27,7 +27,7 @@ spec:
           {{- toYaml . | nindent 6 }}
         {{- end }}
       {{- end }}
-      serviceAccountName: {{ include "varmor.agent.serviceAccountName" . }}
+      serviceAccountName: {{ include "varmor.agent.serviceAccountName" . | quote }}
       securityContext:
         {{- toYaml .Values.agent.podSecurityContext | nindent 8 }}
       hostPID: true

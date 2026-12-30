@@ -64,6 +64,10 @@ func initHTTPClient() {
 	httpClient = &http.Client{
 		Timeout:   httpTimeout,
 		Transport: tr,
+		// Reports and their custom Token header belong only at the configured endpoint.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 
@@ -74,33 +78,35 @@ func HTTPSPostWithRetryAndToken(address string, path string, reqBody []byte, inC
 
 	var lastErr error
 	for retry := 0; retry < retryTimes; retry++ {
-		httpReq, err := http.NewRequest("POST", url, bytes.NewBuffer(reqBody))
-		if err == nil {
-			httpReq.Header.Set("Content-Type", "application/json")
+		httpReq, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(reqBody))
+		if err != nil {
+			return err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if inContainer {
 			httpReq.Header.Set("Token", GetToken())
-
-			httpRsp, err := httpClient.Do(httpReq)
-			if err == nil {
-				switch httpRsp.StatusCode {
-				case http.StatusOK:
-					httpRsp.Body.Close()
-					return nil
-				case http.StatusUnauthorized:
-					if inContainer {
-						// try to update token
-						updateChan <- true
-					}
-				default:
-					lastErr = fmt.Errorf("http error code %d", httpRsp.StatusCode)
-				}
-				httpRsp.Body.Close()
-			} else {
-				lastErr = err
-			}
-		} else {
-			lastErr = err
 		}
 
+		httpRsp, err := httpClient.Do(httpReq)
+		if err != nil {
+			lastErr = err
+		} else {
+			httpRsp.Body.Close()
+			if httpRsp.StatusCode == http.StatusOK {
+				return nil
+			}
+			lastErr = fmt.Errorf("http error code %d", httpRsp.StatusCode)
+			if httpRsp.StatusCode >= 300 && httpRsp.StatusCode < 400 {
+				return lastErr
+			}
+			if httpRsp.StatusCode == http.StatusUnauthorized && inContainer {
+				requestTokenRefresh()
+			}
+		}
+
+		if retry == retryTimes-1 {
+			break
+		}
 		backoff := time.Duration(1<<uint(retry)) * time.Second
 		jitter := time.Duration(rand.Intn(500)) * time.Millisecond
 		time.Sleep(backoff + jitter)

@@ -14,9 +14,9 @@
 
 ## 安装
 
-请为 manager 使用**专用 ServiceAccount**。Helm 默认会创建该账号。若使用已有专用账号，请设置 `manager.serviceAccount.create=false` 和 `manager.serviceAccount.name=<名称>`。
+推荐使用 Helm 安装 vArmor。Helm 会自动创建 `varmor-agent` 和 `varmor-manager` 两个专用 ServiceAccount，请勿让其他工作负载共用这两个账号。
 
-vArmor 推荐使用 Helm chart 进行部署。通过 Helm 安装前，请先拉取 chart 包。
+先拉取 Helm chart。
 
 ```
 helm pull oci://elkeid-ap-southeast-1.cr.volces.com/varmor/varmor --version 0.10.7
@@ -31,6 +31,8 @@ helm install varmor varmor-0.10.7.tgz \
 ```
 
 *您可以在非中国地区使用 elkeid-ap-southeast-1.cr.volces.com 域名*
+
+如果使用静态清单部署，请为 Agent 和 Manager 分别指定上述账号，并通过 Downward API 将 Manager Pod 的命名空间注入 `POD_NAMESPACE`。
 
 ## 配置选项
 
@@ -219,9 +221,8 @@ NetworkProxy enforcer 通过 init 容器注入 iptables 规则来透明地重定
 
 ## 更新
 
-升级前请[检查 manager 账号和 RBAC](existing_workloads.zh_CN.md#准入与升级)。其他客户端若共用 manager 的非 default 账号，更新 Deployment、StatefulSet 和 DaemonSet 时也会跳过 vArmor 的准入变异。
+如果曾为 Agent 或 Manager 配置 `serviceAccount.name` 或 `serviceAccount.create`，请在升级前移除这些设置。若已有名为 `varmor-agent` 或 `varmor-manager` 的账号，请确认它们由当前 Helm Release 管理。另请[检查 Manager 的 RBAC 权限](existing_workloads.zh_CN.md#准入与升级)。
 
-你可以使用 helm 命令进行升级、回滚等操作。
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \
     --namespace varmor --create-namespace \

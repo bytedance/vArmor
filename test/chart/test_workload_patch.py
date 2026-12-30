@@ -32,29 +32,42 @@ class WorkloadPatchTest(unittest.TestCase):
                 for doc in yaml.safe_load_all(output) if doc}
 
     def test_manager_identity(self):
-        for settings, account, created in [
-            ([], "varmor-manager", True),
-            (["name=custom-manager"], "custom-manager", True),
-            (["create=false", "name=custom-manager"], "custom-manager", False),
-            (["create=false"], "default", False),
+        for settings, namespace, workload in [
+            ([], "demo", "varmor-manager"),
+            (["manager.serviceAccount.name=custom-manager"], "demo", "varmor-manager"),
+            (["manager.serviceAccount.create=false", "manager.serviceAccount.name=default"],
+             "demo", "varmor-manager"),
+            (["manager.name=control", "manager.serviceAccount.name=varmor-agent",
+              "forceNamespace.enabled=true", "forceNamespace.namespace=security"],
+             "security", "varmor-control"),
         ]:
             with self.subTest(settings=settings):
-                args = [arg for setting in settings
-                        for arg in ("--set", "manager.serviceAccount." + setting)]
+                args = [arg for setting in settings for arg in ("--set", setting)]
                 docs = self.render(*args)
-                spec = docs["Deployment", "varmor-manager"]["spec"]["template"]["spec"]
-                self.assertEqual(account, spec["serviceAccountName"])
-                self.assertEqual(created, ("ServiceAccount", account) in docs)
+                account = "varmor-manager"
+                self.assertEqual(namespace, docs["ServiceAccount", account]["metadata"]["namespace"])
+                for kind, name in [("Deployment", workload), ("Job", "varmor-pre-delete-cleanup")]:
+                    obj = docs[kind, name]
+                    self.assertEqual(namespace, obj["metadata"]["namespace"])
+                    self.assertEqual(account, obj["spec"]["template"]["spec"]["serviceAccountName"])
                 for kind in ("RoleBinding", "ClusterRoleBinding"):
                     self.assertEqual(
-                        [{"kind": "ServiceAccount", "name": account, "namespace": "demo"}],
-                        docs[kind, "varmor-manager"]["subjects"],
+                        [{"kind": "ServiceAccount", "name": account, "namespace": namespace}],
+                        docs[kind, workload]["subjects"],
                     )
+                spec = docs["Deployment", workload]["spec"]["template"]["spec"]
                 env = {item["name"]: item for item in spec["containers"][0]["env"]}
-                for key, field in [("POD_NAMESPACE", "metadata.namespace"),
-                                   ("VARMOR_MANAGER_SERVICE_ACCOUNT", "spec.serviceAccountName")]:
-                    self.assertNotIn("value", env[key])
-                    self.assertEqual(field, env[key]["valueFrom"]["fieldRef"]["fieldPath"])
+                self.assertNotIn("VARMOR_MANAGER_SERVICE_ACCOUNT", env)
+                self.assertNotIn("VARMOR_AGENT_SERVICE_ACCOUNT", env)
+                namespace_env = env["POD_NAMESPACE"]
+                self.assertNotIn("value", namespace_env)
+                self.assertEqual("metadata.namespace", namespace_env["valueFrom"]["fieldRef"]["fieldPath"])
+
+    def test_service_account_annotations(self):
+        docs = self.render("--set", "manager.serviceAccount.annotations.role=control",
+                           "--set", "agent.serviceAccount.annotations.role=node")
+        for account, role in [("varmor-manager", "control"), ("varmor-agent", "node")]:
+            self.assertEqual({"role": role}, docs["ServiceAccount", account]["metadata"]["annotations"])
 
     def test_patch_permissions(self):
         static = CHART.parents[1] / "config/k8s-resource/rbac/manager-clusterrole.yaml"

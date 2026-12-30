@@ -67,17 +67,23 @@ Keep all direct `@docusaurus/*` packages at the same exact version. The npm
 | Dependency | Override | Reason |
 | --- | --- | --- |
 | `serialize-javascript` | `7.1.3` | Fix CPU exhaustion and function serialization XSS advisories. |
-| `docusaurus-plugin-llms` → `minimatch`, `yaml` | `11.0.23`, `2.8.3` | Replace the plugin's exact vulnerable pins without downgrading the plugin. |
+| `docusaurus-plugin-llms` → `minimatch`, `yaml` | `11.0.31`, `2.8.3` | Replace the plugin's exact vulnerable pins without downgrading the plugin. |
 | `@docusaurus/core` → `tinypool` | `2.1.2` | Fix prototype-pollution gadget advisories. |
 | `@coze/api`, `sockjs` → `uuid` | `11.1.1` | Fix buffer bounds checking while retaining CommonJS support. |
 | `postcss-selector-parser` | `7.2.1` | Fix quadratic selector parsing. |
 | `css-what`, `parse5` | `8.1.0`, `8.1.1` | Update the CSS and HTML parsers used during builds. |
 | `websocket-driver` | `0.8.3` | Use the patched driver for the development server. |
 | `domutils` | `plugins/domutils-compat` | Use upstream `domutils` 4.1.2 and restore its former node predicates from `domhandler`. |
+| `html-minifier-terser` | `plugins/html-minifier-compat` | Use `@swc/html` for Docusaurus and `html-webpack-plugin` while their pinned minifiers have [no patched release](https://github.com/advisories/GHSA-rhj3-8v7v-9x9v). |
 
-The local adapter keeps the blog feed and SVG selectors working with the
+The DOM adapter keeps the blog feed and SVG selectors working with the
 patched DOM traversal functions. Remove it when `cheerio-select` and all
 installed versions of `css-select` support `domutils` 4 directly.
+
+The HTML adapter preserves React comments and whitespace in rendered pages.
+Keep optional dependencies enabled so npm installs the native SWC binary for
+the build platform. Remove the adapter when both consumers use a patched
+minifier.
 
 Do not apply `npm audit fix --force` blindly: it can downgrade
 `docusaurus-plugin-llms` and break the Markdown paths expected by our adapter.

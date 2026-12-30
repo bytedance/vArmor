@@ -35,7 +35,7 @@ import (
 
 func managerTestServer(kind, namespace string) *WebhookServer {
 	key := namespace + "/test"
-	return &WebhookServer{managerUsername: "system:serviceaccount:installation:controller", log: logr.Discard(), deserializer: scheme.Codecs.UniversalDeserializer(), policyCacher: &policycacher.PolicyCacher{
+	return &WebhookServer{managerUsername: "system:serviceaccount:installation:varmor-manager", log: logr.Discard(), deserializer: scheme.Codecs.UniversalDeserializer(), policyCacher: &policycacher.PolicyCacher{
 		PolicyTargets:  map[string]varmor.Target{key: {Kind: kind, Name: "demo"}},
 		PolicyEnforcer: map[string]string{key: "Seccomp"},
 	}}
@@ -60,8 +60,11 @@ func TestResourceMutation_ManagerUpdates(t *testing.T) {
 			require.Nil(t, r.PatchType)
 			for name, change := range map[string]func(*admissionv1.AdmissionRequest){
 				"user": func(r *admissionv1.AdmissionRequest) { r.UserInfo.Username = "user" },
+				"agent": func(r *admissionv1.AdmissionRequest) {
+					r.UserInfo.Username = "system:serviceaccount:installation:varmor-agent"
+				},
 				"different namespace": func(r *admissionv1.AdmissionRequest) {
-					r.UserInfo.Username = "system:serviceaccount:business:controller"
+					r.UserInfo.Username = "system:serviceaccount:business:varmor-manager"
 				},
 				"create":         func(r *admissionv1.AdmissionRequest) { r.Operation = admissionv1.Create },
 				"subresource":    func(r *admissionv1.AdmissionRequest) { r.SubResource = "status" },

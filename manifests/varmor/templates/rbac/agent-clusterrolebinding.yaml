@@ -10,5 +10,5 @@ roleRef:
   name: {{ include "varmor.agent.fullname" . }}
 subjects:
 - kind: ServiceAccount
-  name: {{ include "varmor.agent.serviceAccountName" . }}
+  name: {{ include "varmor.agent.serviceAccountName" . | quote }}
   namespace: {{ include "varmor.namespace" . }}

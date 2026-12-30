@@ -14,11 +14,9 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
-Use a **dedicated ServiceAccount** for the manager. Helm creates one by default. To use an existing dedicated account, set `manager.serviceAccount.create=false` and `manager.serviceAccount.name=<name>`.
+We recommend installing vArmor with Helm. Helm creates two dedicated ServiceAccounts, `varmor-agent` and `varmor-manager`. Keep both accounts exclusive to vArmor.
 
-vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.
-
-In order to install vArmor with Helm, first fetch the chart.
+First, download the Helm chart.
 
 ```
 helm pull oci://elkeid-ap-southeast-1.cr.volces.com/varmor/varmor --version 0.10.7
@@ -33,6 +31,8 @@ helm install varmor varmor-0.10.7.tgz \
 ```
 
 *You can use the domain `elkeid-cn-beijing.cr.volces.com` inside of the CN region.*
+
+If you deploy with static manifests, assign the corresponding account to each component and use the Downward API to set `POD_NAMESPACE` to the manager Pod's namespace.
 
 ## Configuration
 
@@ -219,9 +219,8 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 
 ## Upgrade
 
-Before upgrading, [check the manager account and RBAC](existing_workloads.md#admission-and-upgrades). Other clients sharing the manager's non-default account would also skip vArmor mutation on Deployment, StatefulSet and DaemonSet updates.
+Before upgrading, remove any `serviceAccount.name` and `serviceAccount.create` overrides for the agent or manager. If `varmor-agent` or `varmor-manager` already exists, check that the current Helm release owns the account. Also [check the manager’s RBAC permissions](existing_workloads.md#admission-and-upgrades).
 
-You can use helm commands to upgrade, rollback, and perform other operations.
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \
     --namespace varmor --create-namespace \

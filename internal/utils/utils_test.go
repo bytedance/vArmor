@@ -122,3 +122,54 @@ func TestHTTPPostAndGetResponseWithRetry_EmptyResponseReturnsError(t *testing.T)
 		t.Fatalf("expected nil output on failure, got %q", got)
 	}
 }
+
+func TestHTTPSPostWithRetryAndToken_Unauthorized(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if len(r.Header.Values("Token")) != 1 {
+			t.Error("missing report token header")
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	err := HTTPSPostWithRetryAndToken(strings.TrimPrefix(srv.URL, "https://"), "/report", nil, true)
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected a 401 error after retries, got %v", err)
+	}
+	if got := calls.Load(); got != retryTimes {
+		t.Fatalf("got %d requests, want %d", got, retryTimes)
+	}
+	// No rotation worker is running. A burst of 401s should leave one
+	// pending refresh without blocking any of the attempts.
+	select {
+	case <-updateChan:
+	default:
+		t.Fatal("expected a pending token refresh")
+	}
+}
+
+func TestHTTPSPostWithRetryAndToken_RejectsRedirect(t *testing.T) {
+	var redirected atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/report" {
+			if len(r.Header.Values("Token")) != 0 {
+				t.Error("unexpected token header in local mode")
+			}
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+			return
+		}
+		redirected.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	err := HTTPSPostWithRetryAndToken(strings.TrimPrefix(srv.URL, "https://"), "/report", []byte("{}"), false)
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("expected a 307 error, got %v", err)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Errorf("followed %d redirects, want none", got)
+	}
+}

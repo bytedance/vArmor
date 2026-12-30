@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,12 +30,10 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	authzv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	appsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
 	authnclientv1 "k8s.io/client-go/kubernetes/typed/authentication/v1"
 	authzclientv1 "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/util/retry"
 
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
 	statusmanager "github.com/bytedance/vArmor/internal/status/apis/v1"
@@ -58,68 +57,54 @@ type StatusService struct {
 	tokenCache    *TokenCache
 }
 
-// CheckAgentToken verify the token of the client.
-// Check if the requester is the varmor-agent.
-func CheckAgentToken(authnInterface authnclientv1.AuthenticationV1Interface, inContainer bool, tokenCache *TokenCache) gin.HandlerFunc {
-	if !inContainer {
-		return func(c *gin.Context) {
-			c.Next()
+// TokenReview validates the binding. Require both Pod fields to exclude
+// unbound credentials for the same ServiceAccount.
+func isAgentToken(status authnv1.TokenReviewStatus, agentUsername string) bool {
+	if !status.Authenticated || !slices.Contains(status.Audiences, managerAudience) ||
+		agentUsername == "" || status.User.Username != agentUsername {
+		return false
+	}
+	names := status.User.Extra["authentication.kubernetes.io/pod-name"]
+	uids := status.User.Extra["authentication.kubernetes.io/pod-uid"]
+	return len(names) == 1 && names[0] != "" && len(uids) == 1 && uids[0] != ""
+}
+
+// CheckAgentToken authenticates reports using the agent's Pod-bound token.
+func CheckAgentToken(authnInterface authnclientv1.AuthenticationV1Interface, inContainer bool, agentUsername string, tokenCache *TokenCache) gin.HandlerFunc {
+	var reviews *agentTokenReviews
+	if inContainer {
+		reviews = &agentTokenReviews{
+			client:   authnInterface.TokenReviews(),
+			username: agentUsername,
+			cache:    tokenCache,
+			pending:  make(map[string]*reviewWaiters),
 		}
 	}
-
 	return func(c *gin.Context) {
 		token := c.GetHeader("Token")
+		// Keep the credential out of downstream handlers and recovery logs.
+		c.Request.Header.Del("Token")
+		if !inContainer {
+			c.Next()
+			return
+		}
 		if token == "" {
 			c.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
 
-		if authenticated, found := tokenCache.Get(token); found {
-			if authenticated {
-				c.Next()
-				return
-			}
-			c.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-
-		var result *authnv1.TokenReview
-		defaultRetry := wait.Backoff{
-			Steps:    3,
-			Duration: 500 * time.Millisecond,
-			Factor:   2.0,
-			Jitter:   0.1,
-		}
-		err := retry.OnError(defaultRetry,
-			func(err error) bool {
-				return err != nil
-			},
-			func() (err error) {
-				tr := &authnv1.TokenReview{
-					Spec: authnv1.TokenReviewSpec{
-						Token: token,
-						Audiences: []string{
-							managerAudience,
-						},
-					},
-				}
-				result, err = authnInterface.TokenReviews().Create(context.Background(), tr, metav1.CreateOptions{})
-				return err
-			})
-		if err != nil {
+		ctx := c.Request.Context()
+		allowed, err := reviews.check(ctx, token)
+		switch {
+		case ctx.Err() != nil:
+			c.AbortWithStatus(http.StatusRequestTimeout)
+		case err != nil:
 			c.AbortWithStatus(http.StatusInternalServerError)
-			return
-		}
-
-		if !result.Status.Authenticated {
-			tokenCache.Set(token, false)
+		case !allowed:
 			c.AbortWithStatus(http.StatusUnauthorized)
-			return
+		default:
+			c.Next()
 		}
-
-		tokenCache.Set(token, true)
-
-		c.Next()
 	}
 }
 
@@ -216,6 +201,7 @@ func NewStatusService(
 	coreInterface corev1.CoreV1Interface,
 	appsInterface appsv1.AppsV1Interface,
 	varmorInterface varmorinterface.CrdV1beta1Interface,
+	agentUsername string,
 	authnInterface authnclientv1.AuthenticationV1Interface,
 	authzInterface authzclientv1.AuthorizationV1Interface,
 	statusUpdateCycle time.Duration,
@@ -236,14 +222,15 @@ func NewStatusService(
 		port:          port,
 		inContainer:   inContainer,
 		log:           log,
-		tokenCache:    NewTokenCache(defaultTokenCacheTTL, log),
+		tokenCache:    NewTokenCache(log),
 	}
 	s.router.Use(gin.Recovery(), varmorutils.GinLogger())
 	s.router.SetTrustedProxies(nil)
 
 	s.router.GET("/healthz", health)
-	s.router.POST(varmorconfig.StatusSyncPath, CheckAgentToken(authnInterface, inContainer, s.tokenCache), statusManager.Status)
-	s.router.POST(varmorconfig.DataSyncPath, CheckAgentToken(authnInterface, inContainer, s.tokenCache), statusManager.Data)
+	checkAgent := CheckAgentToken(authnInterface, inContainer, agentUsername, s.tokenCache)
+	s.router.POST(varmorconfig.StatusSyncPath, checkAgent, statusManager.Status)
+	s.router.POST(varmorconfig.DataSyncPath, checkAgent, statusManager.Data)
 
 	apiGroup := s.router.Group("/apis/crd.varmor.org/v1beta1")
 	{

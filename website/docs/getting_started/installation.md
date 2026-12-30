@@ -17,9 +17,9 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
-vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.
+We recommend installing vArmor with Helm. Helm creates two dedicated ServiceAccounts, `varmor-agent` and `varmor-manager`. Keep both accounts exclusive to vArmor.
 
-In order to install vArmor with Helm, first fetch the chart.
+First, download the Helm chart.
 
 ```
 helm pull oci://elkeid-ap-southeast-1.cr.volces.com/varmor/varmor --version 0.10.7
@@ -34,6 +34,8 @@ helm install varmor varmor-0.10.7.tgz \
 ```
 
 *You can use the domain `elkeid-cn-beijing.cr.volces.com` inside of the CN region.*
+
+If you deploy with static manifests, assign the corresponding account to each component and use the Downward API to set `POD_NAMESPACE` to the manager Pod's namespace.
 
 ## Configuration
 
@@ -219,7 +221,7 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 
 ## Upgrade
 
-You can use helm commands to upgrade, rollback, and perform other operations.
+Before upgrading, remove any `serviceAccount.name` and `serviceAccount.create` overrides for the agent or manager. If `varmor-agent` or `varmor-manager` already exists, check that the current Helm release owns the account.
 
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \

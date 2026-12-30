@@ -34,23 +34,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestManagerServiceAccountUsername(t *testing.T) {
+func TestServiceAccountUsernames(t *testing.T) {
 	for _, tc := range []struct {
-		name, namespace, account string
-		inContainer              bool
-		want                     string
+		name, namespace string
+		inContainer     bool
+		agent, manager  string
+		wantErr         bool
 	}{
-		{"chart default", "varmor", "varmor-manager", true, "system:serviceaccount:varmor:varmor-manager"},
-		{"custom account in default namespace", "default", "custom-manager", true, "system:serviceaccount:default:custom-manager"},
-		{"default account", "varmor", "default", true, ""},
-		{"missing namespace", "", "custom-manager", true, ""},
-		{"missing account", "varmor", "", true, ""},
-		{"external kubeconfig", "varmor", "custom-manager", false, ""},
+		{"custom namespace", "security", true, "system:serviceaccount:security:varmor-agent", "system:serviceaccount:security:varmor-manager", false},
+		{"default namespace", "default", true, "system:serviceaccount:default:varmor-agent", "system:serviceaccount:default:varmor-manager", false},
+		{"missing namespace", "", true, "", "", true},
+		{"external kubeconfig", "security", false, "", "", false},
+		{"local without namespace", "", false, "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("POD_NAMESPACE", tc.namespace)
-			t.Setenv("VARMOR_MANAGER_SERVICE_ACCOUNT", tc.account)
-			assert.Equal(t, tc.want, managerServiceAccountUsername(tc.inContainer))
+			// Obsolete overrides must not affect either identity.
+			t.Setenv("VARMOR_AGENT_SERVICE_ACCOUNT", "custom-agent")
+			t.Setenv("VARMOR_MANAGER_SERVICE_ACCOUNT", "custom-manager")
+			agent, manager, err := serviceAccountUsernames(tc.inContainer)
+			assert.Equal(t, tc.wantErr, err != nil)
+			assert.Equal(t, tc.agent, agent)
+			assert.Equal(t, tc.manager, manager)
 		})
 	}
 }
