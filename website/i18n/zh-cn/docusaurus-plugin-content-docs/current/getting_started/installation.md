@@ -21,6 +21,8 @@ Helm 始终为 Agent 创建专用 ServiceAccount，默认名称为 `varmor-agent
 
 集群内的 Manager 通过 Kubernetes TokenReview 验证状态和行为数据上报。Token 必须面向 `varmor-manager`，属于同一命名空间中的 Agent 专用账号，并绑定到 Pod。静态部署时，请将 Manager 的 `POD_NAMESPACE` 设为 Pod 所在命名空间，将 `VARMOR_AGENT_SERVICE_ACCOUNT` 设为 Agent 的账号名。缺少任一配置时 Manager 将无法启动。
 
+Manager 将认证成功的结果缓存 6 小时，明确拒绝的结果缓存 10 分钟。缓存命中不会延长有效期。Token 过期或绑定的 Pod 被删除后，Manager 仍可能接受该 Token，直到成功缓存到期。Manager 每 5 分钟清理一次过期记录，收到请求时会立即检查缓存是否已过期。
+
 vArmor 推荐使用 Helm chart 进行部署。通过 Helm 安装前，请先拉取 chart 包。
 
 ```

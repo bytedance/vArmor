@@ -18,6 +18,8 @@ Helm always creates a dedicated ServiceAccount for the agent. Set `agent.service
 
 The in-cluster manager verifies status and behavior reports through Kubernetes TokenReview. It requires a Pod-bound token for the agent account in its namespace with audience `varmor-manager`. For static deployments, set `POD_NAMESPACE` to the manager Pod's namespace and `VARMOR_AGENT_SERVICE_ACCOUNT` to the agent account name. The manager cannot start if either value is missing.
 
+The manager caches successful reviews for 6 hours and explicit denials for 10 minutes. Cache hits do not extend these periods. The manager may continue to accept a token after it expires or its Pod is deleted until the cached approval expires. It checks expiry on each request and removes stale entries every 5 minutes.
+
 Use a **dedicated ServiceAccount** for the manager. Helm creates one by default. To use an existing dedicated account, set `manager.serviceAccount.create=false` and `manager.serviceAccount.name=<name>`.
 
 vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.

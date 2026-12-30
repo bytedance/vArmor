@@ -25,7 +25,12 @@ import (
 	"github.com/go-logr/logr"
 )
 
-var defaultTokenCacheTTL = 24 * time.Hour
+const (
+	// Reuse successful reviews across policy rollouts, but recheck denials sooner.
+	positiveTokenCacheTTL     = 6 * time.Hour
+	negativeTokenCacheTTL     = 10 * time.Minute
+	tokenCacheCleanupInterval = 5 * time.Minute
+)
 
 // TokenCacheEntry stores the authentication result and expiration time for a token.
 type TokenCacheEntry struct {
@@ -37,7 +42,6 @@ type TokenCacheEntry struct {
 // It uses SHA256 hash of the token as the cache key to avoid storing raw tokens in memory.
 type TokenCache struct {
 	cache   sync.Map // key: token SHA256 hash, value: *TokenCacheEntry
-	ttl     time.Duration
 	log     logr.Logger
 	metrics *TokenCacheMetrics
 }
@@ -49,12 +53,9 @@ type TokenCacheMetrics struct {
 	evicts uint64
 }
 
-// NewTokenCache creates a new TokenCache with the specified TTL.
-// The TTL should be shorter than the token rotation interval to ensure
-// revoked tokens are invalidated promptly.
-func NewTokenCache(ttl time.Duration, log logr.Logger) *TokenCache {
+// NewTokenCache creates a cache for completed agent authentication decisions.
+func NewTokenCache(log logr.Logger) *TokenCache {
 	return &TokenCache{
-		ttl:     ttl,
 		log:     log,
 		metrics: &TokenCacheMetrics{},
 	}
@@ -83,23 +84,28 @@ func (tc *TokenCache) Get(token string) (bool, bool) {
 		return entry.authenticated, true
 	}
 
-	// Entry expired, remove it
+	// An expired entry requires a new TokenReview even before the next cleanup.
+	tc.RecordMiss()
 	if tc.cache.CompareAndDelete(key, entry) {
 		tc.RecordEvict()
 	}
 	return false, false
 }
 
-// Set stores the authentication result for a token with the configured TTL.
+// Set starts a fixed lifetime for this decision. Cache hits never extend it.
 func (tc *TokenCache) Set(token string, authenticated bool) {
 	if tc == nil {
 		return
 	}
 
+	ttl := negativeTokenCacheTTL
+	if authenticated {
+		ttl = positiveTokenCacheTTL
+	}
 	key := hashToken(token)
 	entry := &TokenCacheEntry{
 		authenticated: authenticated,
-		expires:       time.Now().Add(tc.ttl),
+		expires:       time.Now().Add(ttl),
 	}
 	tc.cache.Store(key, entry)
 }
@@ -114,21 +120,14 @@ func (tc *TokenCache) Delete(token string) {
 	tc.cache.Delete(key)
 }
 
-// StartCleanup starts a background goroutine that periodically removes expired entries.
-// The cleanup interval is set to half of the TTL to ensure entries are removed
-// promptly without excessive overhead.
+// StartCleanup reclaims expired entries that are no longer requested.
 func (tc *TokenCache) StartCleanup(stopCh <-chan struct{}) {
 	if tc == nil {
 		return
 	}
 
-	cleanupInterval := tc.ttl / 2
-	if cleanupInterval < time.Minute {
-		cleanupInterval = time.Minute
-	}
-
 	go func() {
-		ticker := time.NewTicker(cleanupInterval)
+		ticker := time.NewTicker(tokenCacheCleanupInterval)
 		defer ticker.Stop()
 
 		for {
@@ -141,7 +140,7 @@ func (tc *TokenCache) StartCleanup(stopCh <-chan struct{}) {
 		}
 	}()
 
-	tc.log.Info("token cache cleanup started", "interval", cleanupInterval)
+	tc.log.Info("token cache cleanup started", "interval", tokenCacheCleanupInterval)
 }
 
 // cleanup removes all expired entries from the cache.

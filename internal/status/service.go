@@ -253,7 +253,7 @@ func NewStatusService(
 		port:          port,
 		inContainer:   inContainer,
 		log:           log,
-		tokenCache:    NewTokenCache(defaultTokenCacheTTL, log),
+		tokenCache:    NewTokenCache(log),
 	}
 	s.router.Use(gin.Recovery(), varmorutils.GinLogger())
 	s.router.SetTrustedProxies(nil)
