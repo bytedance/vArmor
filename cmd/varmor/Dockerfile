@@ -109,8 +109,6 @@ COPY --from=apparmor-libseccomp-builder /usr/bin/aa-exec /usr/bin/aa-exec
 COPY --from=apparmor-libseccomp-builder /usr/bin/aa-features-abi /usr/bin/aa-features-abi
 COPY --from=apparmor-libseccomp-builder /usr/sbin/aa-status /usr/sbin/aa-status
 COPY --from=apparmor-libseccomp-builder /usr/lib/libapparmor.* /usr/lib/
-COPY --from=apparmor-libseccomp-builder /usr/sbin/aa-remove-unknown /usr/sbin/aa-remove-unknown
-COPY --from=apparmor-libseccomp-builder /lib/apparmor/rc.apparmor.functions /lib/apparmor/rc.apparmor.functions
 # Copy the libseccomp libraries to the image
 COPY --from=apparmor-libseccomp-builder /usr/lib/libseccomp.* /usr/lib/
 RUN if [ ${TARGETARCH} = "arm64" ]; then \
@@ -131,7 +129,7 @@ RUN --network=none cp -r /varmor/apparmor.d /etc/ && \
     echo kernel-features=/etc/apparmor.d/abi/varmor >> /etc/apparmor/parser.conf && \
     VARMOR_TEST_APPARMOR_PARSER=/sbin/apparmor_parser \
     VARMOR_TEST_UPSTREAM_PARSER=/upstream-parser \
-    /apparmor.test -test.v -test.run '^TestCompile_RealParser$'
+    /apparmor.test -test.v -test.run '^(TestCompile_RealParser|TestStore_RealParser)$'
 
 FROM varmor-runtime
 COPY --from=apparmor-test /sbin/apparmor_parser /sbin/apparmor_parser

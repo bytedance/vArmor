@@ -28,19 +28,6 @@ import (
 )
 
 const (
-	containerdDefaultProfile = `
-## == Managed by vArmor == ##
-## Attention:
-##   This is a mock profile, only use to avoid cri-containerd.apparmor.d being removed by aa-remove-unknown unexpectedly.
-##   This profile is not used to be loaded into the kernel.
-
-abi <abi/3.0>,
-#include <tunables/global>
-
-profile cri-containerd.apparmor.d flags=(attach_disconnected,mediate_deleted) {
-}
-`
-
 	minKernelVersionForAppArmorLSM = "4.15"
 	minKernelVersionForBPFLSM      = "5.10"
 	regexVersion                   = "^\\d+\\.?\\d*\\.?\\d*" // ^\d+\.?\d*\.?\d*
@@ -134,17 +121,4 @@ func retrieveNodeName(inContainer bool) (string, error) {
 		return "", fmt.Errorf("the NODE_NAME environment variable doesn't exist")
 	}
 	return nodeName, nil
-}
-
-// This profile is not used to be loaded into the kernel.
-// It use to avoid cri-containerd.apparmor.d being removed by aa-remove-unknown unexpectedly.
-func saveMockAppArmorProfile(fileName string, content string) error {
-	f, err := os.Create(fileName)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	_, err = f.WriteString(content)
-	return err
 }

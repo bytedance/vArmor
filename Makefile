@@ -169,7 +169,7 @@ test-apparmor-image: ## Check the packaged AppArmor compiler without loading pol
 		-e VARMOR_TEST_APPARMOR_PARSER=/sbin/apparmor_parser \
 		$(VARMOR_IMAGE_DEV) -ec 'cp -r /varmor/apparmor.d /etc/; \
 			echo kernel-features=/etc/apparmor.d/abi/varmor >> /etc/apparmor/parser.conf; \
-			exec /apparmor.test -test.v -test.run "^TestCompile_RealParser$$"'
+			exec /apparmor.test -test.v -test.run "^(TestCompile_RealParser|TestStore_RealParser)$$"'
 
 .PHONY: test-networkproxy-integration
 test-networkproxy-integration: ## Run local Envoy integration tests (requires ENVOY_BINARY).
