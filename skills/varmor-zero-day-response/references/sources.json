@@ -1,0 +1,32 @@
+[
+  {
+    "id": "kubernetes",
+    "url": "https://kubernetes.io/docs/reference/issues-security/official-cve-feed/",
+    "scope": "Kubernetes project advisories and linked fixes"
+  },
+  {
+    "id": "linux",
+    "url": "https://lore.kernel.org/linux-cve-announce/",
+    "scope": "Linux kernel notices, cross-check distribution backports"
+  },
+  {
+    "id": "containerd",
+    "url": "https://github.com/containerd/containerd/security/advisories",
+    "scope": "containerd affected branches and fixed releases"
+  },
+  {
+    "id": "runc",
+    "url": "https://github.com/opencontainers/runc/security/advisories",
+    "scope": "runc affected branches and fixed releases"
+  },
+  {
+    "id": "nvd",
+    "url": "https://nvd.nist.gov/",
+    "scope": "Cross-component CVE references and version information"
+  },
+  {
+    "id": "cisa-kev",
+    "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+    "scope": "Known exploitation signals for prioritization"
+  }
+]

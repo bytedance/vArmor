@@ -1,0 +1,4 @@
+interface:
+  display_name: "vArmor Zero-Day Response"
+  short_description: "Assess container advisories and verify vArmor mitigations"
+  default_prompt: "Use $varmor-zero-day-response to assess a container vulnerability and recommend scoped vArmor mitigations."
