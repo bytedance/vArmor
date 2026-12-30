@@ -1,0 +1,9 @@
+{
+  "name": "@varmor/html-minifier-compat",
+  "version": "0.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "@swc/html": "1.16.32"
+  }
+}
