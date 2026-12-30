@@ -27,18 +27,25 @@ const BindTokenPath = "/var/run/secrets/tokens/bound-token"
 var (
 	token      string
 	mu         sync.RWMutex
-	updateChan chan bool
+	updateChan = make(chan struct{}, 1)
 )
 
 // InitAndStartTokenRotation initializes and starts the token rotation.
 // The token is used for authenticating with the manager.
 func InitAndStartTokenRotation(interval time.Duration, logger logr.Logger) {
 	updateToken(BindTokenPath, logger)
-	updateChan = make(chan bool)
 	go startTokenRotation(BindTokenPath, interval, logger, updateChan)
 }
 
-func startTokenRotation(filePath string, interval time.Duration, logger logr.Logger, update chan bool) {
+// One pending reload is enough, even if many reports fail together.
+func requestTokenRefresh() {
+	select {
+	case updateChan <- struct{}{}:
+	default:
+	}
+}
+
+func startTokenRotation(filePath string, interval time.Duration, logger logr.Logger, update <-chan struct{}) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

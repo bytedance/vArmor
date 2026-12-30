@@ -28,7 +28,9 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	authnv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	authnclientv1 "k8s.io/client-go/kubernetes/typed/authentication/v1"
 )
 
@@ -170,6 +172,11 @@ func TestCheckAgentToken_SharedFailures(t *testing.T) {
 	}{
 		{"denied", nil, http.StatusUnauthorized, 1},
 		{"unavailable", errors.New("unavailable"), http.StatusInternalServerError, 3},
+		{"throttled", apierrors.NewTooManyRequests("busy", 0), http.StatusInternalServerError, 3},
+		{"forbidden", apierrors.NewForbidden(schema.GroupResource{Resource: "tokenreviews"}, "", errors.New("denied")), http.StatusInternalServerError, 1},
+		{"unauthorized", apierrors.NewUnauthorized("manager credentials rejected"), http.StatusInternalServerError, 1},
+		{"bad request", apierrors.NewBadRequest("malformed review"), http.StatusInternalServerError, 1},
+		{"invalid", apierrors.NewInvalid(schema.GroupKind{Kind: "TokenReview"}, "", nil), http.StatusInternalServerError, 1},
 		{"cancelled", context.Canceled, http.StatusInternalServerError, 1},
 		{"deadline", context.DeadlineExceeded, http.StatusInternalServerError, 1},
 	} {

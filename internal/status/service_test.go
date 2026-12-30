@@ -108,7 +108,10 @@ func TestCheckAgentToken(t *testing.T) {
 	cache := NewTokenCache(logr.Discard())
 	router := gin.New()
 	check := CheckAgentToken(client.AuthenticationV1(), true, agentUsername, cache)
-	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	ok := func(c *gin.Context) {
+		assert.Empty(t, c.Request.Header.Values("Token"))
+		c.Status(http.StatusNoContent)
+	}
 	router.POST("/report", check, ok)
 	router.POST("/local", CheckAgentToken(nil, false, "", nil), ok)
 	send := func(path, token string) int {
@@ -119,6 +122,7 @@ func TestCheckAgentToken(t *testing.T) {
 		return w.Code
 	}
 	require.Equal(t, http.StatusNoContent, send("/local", ""))
+	require.Equal(t, http.StatusNoContent, send("/local", "local-token"))
 	require.Equal(t, http.StatusUnauthorized, send("/report", ""))
 	require.Empty(t, client.Actions())
 	for range 2 {

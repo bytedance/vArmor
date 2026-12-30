@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	authnv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	authnclientv1 "k8s.io/client-go/kubernetes/typed/authentication/v1"
@@ -105,7 +106,11 @@ func (r *agentTokenReviews) review(parent context.Context, key, token string) (b
 		result, err = r.client.Create(ctx, &authnv1.TokenReview{
 			Spec: authnv1.TokenReviewSpec{Token: token, Audiences: []string{managerAudience}},
 		}, metav1.CreateOptions{})
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// A rejected review request is a Manager error, not an Agent denial.
+		// Retrying the same request cannot fix credentials, RBAC or validation.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) ||
+			apierrors.IsBadRequest(err) || apierrors.IsInvalid(err) {
 			return false, err
 		}
 		return err == nil, nil

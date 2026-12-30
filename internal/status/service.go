@@ -71,20 +71,23 @@ func isAgentToken(status authnv1.TokenReviewStatus, agentUsername string) bool {
 
 // CheckAgentToken authenticates reports using the agent's Pod-bound token.
 func CheckAgentToken(authnInterface authnclientv1.AuthenticationV1Interface, inContainer bool, agentUsername string, tokenCache *TokenCache) gin.HandlerFunc {
-	if !inContainer {
-		return func(c *gin.Context) {
-			c.Next()
+	var reviews *agentTokenReviews
+	if inContainer {
+		reviews = &agentTokenReviews{
+			client:   authnInterface.TokenReviews(),
+			username: agentUsername,
+			cache:    tokenCache,
+			pending:  make(map[string]*reviewWaiters),
 		}
-	}
-
-	reviews := &agentTokenReviews{
-		client:   authnInterface.TokenReviews(),
-		username: agentUsername,
-		cache:    tokenCache,
-		pending:  make(map[string]*reviewWaiters),
 	}
 	return func(c *gin.Context) {
 		token := c.GetHeader("Token")
+		// Keep the credential out of downstream handlers and recovery logs.
+		c.Request.Header.Del("Token")
+		if !inContainer {
+			c.Next()
+			return
+		}
 		if token == "" {
 			c.AbortWithStatus(http.StatusUnauthorized)
 			return
