@@ -122,3 +122,20 @@ func TestHTTPPostAndGetResponseWithRetry_EmptyResponseReturnsError(t *testing.T)
 		t.Fatalf("expected nil output on failure, got %q", got)
 	}
 }
+
+func TestHTTPSPostWithRetryAndToken_Unauthorized(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	err := HTTPSPostWithRetryAndToken(strings.TrimPrefix(srv.URL, "https://"), "/report", nil, false)
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected a 401 error after retries, got %v", err)
+	}
+	if got := calls.Load(); got != retryTimes {
+		t.Fatalf("got %d requests, want %d", got, retryTimes)
+	}
+}

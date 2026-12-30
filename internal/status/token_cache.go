@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -83,8 +84,9 @@ func (tc *TokenCache) Get(token string) (bool, bool) {
 	}
 
 	// Entry expired, remove it
-	tc.cache.Delete(key)
-	tc.RecordEvict()
+	if tc.cache.CompareAndDelete(key, entry) {
+		tc.RecordEvict()
+	}
 	return false, false
 }
 
@@ -149,8 +151,7 @@ func (tc *TokenCache) cleanup() {
 
 	tc.cache.Range(func(key, value interface{}) bool {
 		entry := value.(*TokenCacheEntry)
-		if now.After(entry.expires) {
-			tc.cache.Delete(key)
+		if !now.Before(entry.expires) && tc.cache.CompareAndDelete(key, entry) {
 			evictedCount++
 			tc.RecordEvict()
 		}
@@ -172,21 +173,21 @@ func hashToken(token string) string {
 // RecordHit increments the cache hit counter.
 func (tc *TokenCache) RecordHit() {
 	if tc != nil && tc.metrics != nil {
-		tc.metrics.hits++
+		atomic.AddUint64(&tc.metrics.hits, 1)
 	}
 }
 
 // RecordMiss increments the cache miss counter.
 func (tc *TokenCache) RecordMiss() {
 	if tc != nil && tc.metrics != nil {
-		tc.metrics.misses++
+		atomic.AddUint64(&tc.metrics.misses, 1)
 	}
 }
 
 // RecordEvict increments the cache evict counter.
 func (tc *TokenCache) RecordEvict() {
 	if tc != nil && tc.metrics != nil {
-		tc.metrics.evicts++
+		atomic.AddUint64(&tc.metrics.evicts, 1)
 	}
 }
 
@@ -197,9 +198,9 @@ func (tc *TokenCache) GetMetrics() TokenCacheMetrics {
 	}
 
 	return TokenCacheMetrics{
-		hits:   tc.metrics.hits,
-		misses: tc.metrics.misses,
-		evicts: tc.metrics.evicts,
+		hits:   atomic.LoadUint64(&tc.metrics.hits),
+		misses: atomic.LoadUint64(&tc.metrics.misses),
+		evicts: atomic.LoadUint64(&tc.metrics.evicts),
 	}
 }
 

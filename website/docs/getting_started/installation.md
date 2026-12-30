@@ -17,6 +17,10 @@ The prerequisites required by different enforcers are as shown in the following 
 
 ## Installation
 
+Helm always creates a dedicated ServiceAccount for the agent. Set `agent.serviceAccount.name` to override the default `varmor-agent`. The chart rejects `default` and the manager's account. The `agent.serviceAccount.create` option has been removed. Restrict who can run workloads as this account or request tokens for it.
+
+The in-cluster manager verifies status and behavior reports through Kubernetes TokenReview. It requires a Pod-bound token for the agent account in its namespace with audience `varmor-manager`. For static deployments, set `POD_NAMESPACE` to the manager Pod's namespace and `VARMOR_AGENT_SERVICE_ACCOUNT` to the agent account name. The manager cannot start if either value is missing.
+
 vArmor can be deployed via a Helm chart which is the recommended and preferred method for a production install.
 
 In order to install vArmor with Helm, first fetch the chart.

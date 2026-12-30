@@ -154,6 +154,22 @@ func managerServiceAccountUsername(inContainer bool) string {
 	return "system:serviceaccount:" + namespace + ":" + sa
 }
 
+// Agent reports must come from the dedicated account in the manager's namespace.
+func agentServiceAccountUsername(inContainer bool) (string, error) {
+	if !inContainer {
+		return "", nil
+	}
+	namespace := os.Getenv("POD_NAMESPACE")
+	account := os.Getenv("VARMOR_AGENT_SERVICE_ACCOUNT")
+	if namespace == "" || account == "" {
+		return "", fmt.Errorf("POD_NAMESPACE and VARMOR_AGENT_SERVICE_ACCOUNT are required for agent authentication")
+	}
+	if account == "default" || account == os.Getenv("VARMOR_MANAGER_SERVICE_ACCOUNT") {
+		return "", fmt.Errorf("VARMOR_AGENT_SERVICE_ACCOUNT must name a dedicated agent account")
+	}
+	return "system:serviceaccount:" + namespace + ":" + account, nil
+}
+
 func main() {
 	flag.BoolVar(&agent, "agent", false, "Set this flag to run vArmor agent.")
 	flag.BoolVar(&preDelete, "preDelete", false, "Set this flag to run pre-delete hook before uninstalling vArmor.")
@@ -341,6 +357,11 @@ func main() {
 
 	} else {
 		logger.WithName("SETUP").Info("vArmor manager startup")
+		agentUsername, err := agentServiceAccountUsername(inContainer)
+		if err != nil {
+			logger.WithName("SETUP").Error(err, "Invalid agent identity configuration")
+			os.Exit(1)
+		}
 
 		// leader election context
 		leaderCtx, cancel := context.WithCancel(context.Background())
@@ -499,6 +520,7 @@ func main() {
 			kubeClient.CoreV1(),
 			kubeClient.AppsV1(),
 			varmorClient.CrdV1beta1(),
+			agentUsername,
 			kubeClient.AuthenticationV1(),
 			kubeClient.AuthorizationV1(),
 			statusUpdateCycle,

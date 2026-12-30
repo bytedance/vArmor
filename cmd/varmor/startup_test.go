@@ -176,3 +176,29 @@ users:
 		})
 	}
 }
+
+func TestAgentServiceAccountUsername(t *testing.T) {
+	for _, tc := range []struct {
+		name, namespace, account string
+		inContainer              bool
+		want                     string
+		wantErr                  bool
+	}{
+		{"chart default", "varmor", "varmor-agent", true, "system:serviceaccount:varmor:varmor-agent", false},
+		{"custom in default namespace", "default", "custom", true, "system:serviceaccount:default:custom", false},
+		{"missing namespace", "", "custom", true, "", true},
+		{"missing account", "varmor", "", true, "", true},
+		{"default account", "varmor", "default", true, "", true},
+		{"shared with manager", "varmor", "custom-manager", true, "", true},
+		{"local mode", "", "", false, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("POD_NAMESPACE", tc.namespace)
+			t.Setenv("VARMOR_AGENT_SERVICE_ACCOUNT", tc.account)
+			t.Setenv("VARMOR_MANAGER_SERVICE_ACCOUNT", "custom-manager")
+			username, err := agentServiceAccountUsername(tc.inContainer)
+			assert.Equal(t, tc.wantErr, err != nil)
+			assert.Equal(t, tc.want, username)
+		})
+	}
+}

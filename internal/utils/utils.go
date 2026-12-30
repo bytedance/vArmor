@@ -81,19 +81,14 @@ func HTTPSPostWithRetryAndToken(address string, path string, reqBody []byte, inC
 
 			httpRsp, err := httpClient.Do(httpReq)
 			if err == nil {
-				switch httpRsp.StatusCode {
-				case http.StatusOK:
-					httpRsp.Body.Close()
-					return nil
-				case http.StatusUnauthorized:
-					if inContainer {
-						// try to update token
-						updateChan <- true
-					}
-				default:
-					lastErr = fmt.Errorf("http error code %d", httpRsp.StatusCode)
-				}
 				httpRsp.Body.Close()
+				if httpRsp.StatusCode == http.StatusOK {
+					return nil
+				}
+				lastErr = fmt.Errorf("http error code %d", httpRsp.StatusCode)
+				if httpRsp.StatusCode == http.StatusUnauthorized && inContainer {
+					updateChan <- true
+				}
 			} else {
 				lastErr = err
 			}
@@ -101,6 +96,9 @@ func HTTPSPostWithRetryAndToken(address string, path string, reqBody []byte, inC
 			lastErr = err
 		}
 
+		if retry == retryTimes-1 {
+			break
+		}
 		backoff := time.Duration(1<<uint(retry)) * time.Second
 		jitter := time.Duration(rand.Intn(500)) * time.Millisecond
 		time.Sleep(backoff + jitter)

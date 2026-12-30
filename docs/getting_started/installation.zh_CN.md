@@ -14,6 +14,10 @@
 
 ## 安装
 
+Helm 始终为 Agent 创建专用 ServiceAccount，默认名称为 `varmor-agent`。可通过 `agent.serviceAccount.name` 自定义名称。不能使用 `default` 或 Manager 的账号。`agent.serviceAccount.create` 已移除。请限制其他工作负载使用该账号或为其申请 Token 的权限。
+
+集群内的 Manager 通过 Kubernetes TokenReview 验证状态和行为数据上报。Token 必须面向 `varmor-manager`，属于同一命名空间中的 Agent 专用账号，并绑定到 Pod。静态部署时，请将 Manager 的 `POD_NAMESPACE` 设为 Pod 所在命名空间，将 `VARMOR_AGENT_SERVICE_ACCOUNT` 设为 Agent 的账号名。缺少任一配置时 Manager 将无法启动。
+
 请为 manager 使用**专用 ServiceAccount**。Helm 默认会创建该账号。若使用已有专用账号，请设置 `manager.serviceAccount.create=false` 和 `manager.serviceAccount.name=<名称>`。
 
 vArmor 推荐使用 Helm chart 进行部署。通过 Helm 安装前，请先拉取 chart 包。

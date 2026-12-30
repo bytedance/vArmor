@@ -103,6 +103,8 @@ spec:
             fieldRef:
               apiVersion: v1
               fieldPath: spec.serviceAccountName
+        - name: VARMOR_AGENT_SERVICE_ACCOUNT
+          value: {{ include "varmor.agent.serviceAccountName" . | quote }}
         - name: STATUS_SERVICE_PORT
           value: "{{ .Values.manager.network.statusPort }}"
         - name: WEBHOOK_SERVICE_PORT
