@@ -16,6 +16,7 @@ sidebar_position: 3
 | 排查策略、节点加载和恢复问题 | [故障排查](troubleshooting.md) |
 | 借助智能体推荐策略、优化防护或诊断问题 | [Skills](../skills/index.md) |
 | 了解性能测量 | [性能](performance/index.md) |
+| 添加对自定义工作负载 Kind 的支持 | [工作负载适配器](development/workload_adapters.md) |
 
 安装和公共操作从[快速入门](../getting_started/index.md)开始。
 

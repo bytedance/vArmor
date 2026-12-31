@@ -16,6 +16,7 @@ sidebar_position: 3
 | Diagnose policy, node loading and recovery failures | [Troubleshooting](troubleshooting.md) |
 | Use an AI agent for policy recommendation, optimization, and troubleshooting | [Skills](../skills/index.md) |
 | Understand performance measurements | [Performance](performance/index.md) |
+| Add support for a custom workload Kind | [Workload Adapters](development/workload_adapters.md) |
 
 For installation and day-to-day API operations, start with [Getting Started](../getting_started/index.md).
 

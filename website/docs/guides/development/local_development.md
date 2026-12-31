@@ -1,10 +1,9 @@
 ---
-slug: /guides/development
-sidebar_position: 5
+sidebar_position: 1
 description: How to set up a local development environment.
 ---
 
-# Development
+# Local Development
 
 ### 1. Build vArmor
 

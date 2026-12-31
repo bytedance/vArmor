@@ -121,8 +121,28 @@ vArmor will only enable sandbox protection for workloads that contain a specific
 --set "manager.args={--webhookMatchLabel=KEY=VALUE}"
 ```
 
+#### Configure Mutating Webhook Entries
+To use `manager.workloadAdapterConfig`, make sure the Helm chart supports this value and the Manager image supports the corresponding `--workloadAdapterConfig` flag. We recommend using the chart and Manager image from the same release or source revision.
+
+Use `manager.workloadAdapterConfig` to configure the `apps` entry (Deployment, StatefulSet, and DaemonSet), the `pod` entry, or a registered custom resource. Custom keys use `<api-group>/<plural-resource>`, such as `widgets.example.com/widgets`, and apply to all versions registered for that resource. The manager reads this configuration at startup. If you pass `--workloadAdapterConfig` directly, supply a single YAML or JSON document.
+
+An unknown key or invalid settings for an enabled entry prevent the manager from starting. The global `--webhookTimeout` must be an integer from 1 to 30 even if every mutating entry overrides it, because the policy-validating webhook uses it. Test new `matchConditions` with a server-side dry run of the `MutatingWebhookConfiguration`: Kubernetes can reject expressions that pass the manager's syntax check. A rejected update leaves the previous configuration in place.
+
+Overrides apply one field at a time:
+
+| Setting | If omitted | How to override |
+| --- | --- | --- |
+| `failurePolicy` | Adapter default, otherwise `Ignore`. | Set `Ignore` or `Fail`. |
+| `timeoutSeconds` | Adapter default, otherwise the manager's `--webhookTimeout`. | Set an integer from 1 to 30. |
+| `matchConditions` | Adapter default, otherwise no conditions. | Supply a replacement list on Kubernetes 1.30+; use `[]` to clear inherited conditions. |
+| `enabled` | Include the entry. | Set `false` to omit the shared entry. This leaves the adapters registered and does not remove fields already injected. |
+
+For example, `--set manager.workloadAdapterConfig.pod.enabled=false` disables direct Pod CREATE mutation. The `apps` entry can still mutate workload templates, and policy validation stays enabled.
+
+Follow the [Workload Adapters walkthrough](../guides/development/workload_adapters.md) to compile an adapter into the Manager, write a policy, and verify the rollout.
+
 #### Disallow Restarting the Existing Workloads
-vArmor allows users to decide whether to perform a rolling restart on all target workloads or not, when creating or deleting a policy with the `.spec.updateExistingWorkloads` field. You can disable this feature with following option. Default: enabled.
+When a policy with `.spec.updateExistingWorkloads` enabled is created or deleted, vArmor can patch the Pod templates of matching Deployments, StatefulSets, and DaemonSets asynchronously. The workload's update strategy determines when existing Pods are replaced. This field does not update Pod or custom resource targets. The installation switch below controls whether the Manager honors the policy field. Default: enabled.
 
 ```bash
 --set restartExistWorkloads.enabled=false
@@ -238,18 +258,19 @@ helm rollback varmor -n varmor
 
 ## Uninstallation
 
-vArmor can be uninstalled via helm command.
+Before uninstalling vArmor, follow these steps:
+* Identify all VarmorPolicy/VarmorClusterPolicy objects that target custom resources or whose `.spec.policy.enforcer` contains AppArmor, Seccomp, or NetworkProxy.
+* Process each VarmorPolicy/VarmorClusterPolicy and its corresponding workloads one by one.
+  * Stop reinjection before removing the settings injected by every enforcer in the policy.
+  * When the target is a custom resource, follow the [Widget cleanup](../guides/development/workload_adapters.md#remove-injected-settings-before-deleting-the-policy).
+  * When the workloads' type is Deployment, StatefulSet, or DaemonSet,
+    * Restore the Pod template and replace the Pods.
+  * When the workloads' type is Pod, recreate the Pod from a clean manifest.
+  * For NetworkProxy, remove the injected init container, sidecar, volumes, mounts, and any other proxy settings. Wait for the replacement Pods to be ready while the policy and its Envoy Secrets are still in place.
+  * Verify that reusable templates and replacement Pods no longer reference the policy's profiles or Secrets, then delete the policy.
+
+Then uninstall vArmor using Helm:
 
 ```bash
 helm uninstall varmor -n varmor
 ```
-
-If you are using the AppArmor & Seccomp enforcer, please follow these steps to uninstall vArmor:
-* Filter out all VarmorPolicy/VarmorClusterPolicy objects using the AppArmor or Seccomp enforcer (`.spec.policy.enforcer` contains AppArmor or Seccomp)
-* Process each VarmorPolicy/VarmorClusterPolicy and its corresponding workloads one by one.
-  * Delete the VarmorPolicy/VarmorClusterPolicy object
-  * When the workloads' type is Deployment, StatefulSet, or DaemonSet,
-    * If you have enabled `--restartExistWorkloads`, you don't need to perform any additional steps.
-    * If `--restartExistWorkloads` is not enabled, you will need to manually remove the annotations and seccompProfiles added by vArmor from the corresponding workloads.
-  * When the workloads' type is Pod, you will need to recreate the Pod (make sure there are no annotations and seccompProfiles added by vArmor in the Pod).
-* Uninstall vArmor using Helm.
