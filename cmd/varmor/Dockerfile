@@ -1,18 +1,30 @@
 ## Building AppArmor & libseccomp
-FROM debian:bookworm AS apparmor-libseccomp-builder
+FROM debian:bookworm AS apparmor-source
 
 LABEL maintainer="vArmor authors"
 
 RUN apt-get update && apt-get -y upgrade
 RUN apt-get install --no-install-recommends -y git build-essential apache2-dev autoconf autoconf-archive automake bison dejagnu flex libpam-dev libtool pkg-config python3-all-dev python3-setuptools ruby-dev swig zlib1g-dev gperf
 
-RUN git clone https://gitlab.com/apparmor/apparmor.git
+# Make resolves this ref to a single commit for all target architectures.
+ARG APPARMOR_COMMIT=refs/heads/apparmor-3.1
 WORKDIR /apparmor
-RUN git checkout apparmor-3.1
+RUN git init && \
+    git fetch --no-tags --depth=1 https://gitlab.com/apparmor/apparmor.git "${APPARMOR_COMMIT}" && \
+    git checkout --detach FETCH_HEAD && \
+    git rev-parse HEAD > /apparmor.commit
 RUN cd ./libraries/libapparmor && \
     sh ./autogen.sh && \
     sh ./configure --prefix=/usr --with-perl --with-python && \
     make && make install
+
+# Keep an independent, unmodified serializer for the image test only.
+FROM apparmor-source AS upstream-parser
+RUN make -C parser apparmor_parser
+
+FROM apparmor-source AS apparmor-libseccomp-builder
+COPY cmd/varmor/profile-bundle.patch /tmp/profile-bundle.patch
+RUN git apply --whitespace=error /tmp/profile-bundle.patch
 RUN cd ./binutils && make && make install
 RUN cd ./parser && make && make install
 RUN cd ./utils && make && make install
@@ -75,10 +87,10 @@ RUN GOOS=${TARGETOS} && \
                      -X 'main.buildDate=${BUILDDATE}' \
                      -X 'main.goVersion=${GOVERSION}'" \
         ./cmd/varmor/
-
+RUN CGO_ENABLED=0 go test -c -o /apparmor.test ./pkg/lsm/apparmor
 
 ## Packaging vArmor
-FROM debian:bookworm
+FROM debian:bookworm AS varmor-runtime
 
 LABEL maintainer="vArmor authors"
 
@@ -91,14 +103,12 @@ COPY --from=varmor-builder /varmor/config/apparmor.d/abi/varmor /varmor/apparmor
 # Copy the AppArmor executables and tools to the image
 COPY --from=apparmor-libseccomp-builder /etc/apparmor/parser.conf /etc/apparmor/parser.conf
 COPY --from=apparmor-libseccomp-builder /etc/apparmor.d /varmor/apparmor.d
-COPY --from=apparmor-libseccomp-builder /sbin/apparmor_parser /sbin/apparmor_parser
+COPY --from=apparmor-source /apparmor.commit /varmor/apparmor.commit
 COPY --from=apparmor-libseccomp-builder /usr/bin/aa-enabled /usr/bin/aa-enabled
 COPY --from=apparmor-libseccomp-builder /usr/bin/aa-exec /usr/bin/aa-exec
 COPY --from=apparmor-libseccomp-builder /usr/bin/aa-features-abi /usr/bin/aa-features-abi
 COPY --from=apparmor-libseccomp-builder /usr/sbin/aa-status /usr/sbin/aa-status
 COPY --from=apparmor-libseccomp-builder /usr/lib/libapparmor.* /usr/lib/
-COPY --from=apparmor-libseccomp-builder /usr/sbin/aa-remove-unknown /usr/sbin/aa-remove-unknown
-COPY --from=apparmor-libseccomp-builder /lib/apparmor/rc.apparmor.functions /lib/apparmor/rc.apparmor.functions
 # Copy the libseccomp libraries to the image
 COPY --from=apparmor-libseccomp-builder /usr/lib/libseccomp.* /usr/lib/
 RUN if [ ${TARGETARCH} = "arm64" ]; then \
@@ -109,5 +119,19 @@ RUN if [ ${TARGETARCH} = "arm64" ]; then \
         cp /usr/lib/libseccomp.* /usr/lib/x86_64-linux-gnu/; \
     fi
 
+# Test the packaged ABI, includes and both parsers on the target architecture.
+# Only the verified parser is copied back into the runtime image.
+FROM varmor-runtime AS apparmor-test
+COPY --from=varmor-builder /apparmor.test /apparmor.test
+COPY --from=upstream-parser /apparmor/parser/apparmor_parser /upstream-parser
+COPY --from=apparmor-libseccomp-builder /sbin/apparmor_parser /sbin/apparmor_parser
+RUN --network=none cp -r /varmor/apparmor.d /etc/ && \
+    echo kernel-features=/etc/apparmor.d/abi/varmor >> /etc/apparmor/parser.conf && \
+    VARMOR_TEST_APPARMOR_PARSER=/sbin/apparmor_parser \
+    VARMOR_TEST_UPSTREAM_PARSER=/upstream-parser \
+    /apparmor.test -test.v -test.run '^(TestCompile_RealParser|TestStore_RealParser)$'
+
+FROM varmor-runtime
+COPY --from=apparmor-test /sbin/apparmor_parser /sbin/apparmor_parser
 USER 10001:10001
 WORKDIR /varmor

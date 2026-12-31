@@ -16,9 +16,9 @@ Different enforcers recognize different sets of rule qualifiers, and the actions
 
 ## AppArmor enforcer
 
-The AppArmor enforcer supports users in customizing policies based on the syntax of AppArmor.
+Use [AppArmor syntax](https://manpages.ubuntu.com/manpages/jammy/man5/apparmor.d.5.html) in `.spec.policy.enhanceProtect.appArmorRawRules` or `.spec.policy.defenseInDepth.appArmor.appArmorRawRules`. End each rule with a comma.
 
-Please refer to this [document](https://github.com/opencontainers/runtime-spec/blob/main/config-linux.md#seccomp) to set custom syscalls blocklist rules in the `.spec.policy.enhanceProtect.syscallRawRules` or `.spec.policy.defenseInDepth.seccomp.syscallRawRules` field. Please ensure that each rule ends with a comma.
+Restrict native policy authoring to trusted security administrators. The Agent checks the compiled policy on each node. An ArmorProfile can manage only its namesake root and that root's children and hats. This also applies to included definitions and DefenseInDepth `customProfile`. An extra root, an explicit AppArmor policy namespace or a missing parent causes the node to report `Failed` before writing the AppArmor policy. Other enforcers apply independently. The tree check does not restrict rule permissions or executable attachments. Reserve each root name for a single policy across all namespaces.
 
 **Use case:**
 

@@ -119,7 +119,7 @@ spec:
           abi <abi/3.0>,
           #include <tunables/global>
 
-          profile varmor-demo-demo-4 flags=(attach_disconnected,mediate_deleted) {
+          profile varmor-demo-demo-6 flags=(attach_disconnected,mediate_deleted) {
 
             #include <abstractions/base>
 

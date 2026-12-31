@@ -153,9 +153,9 @@ You can use this option to disable the default AppArmor profile if a policy with
 --set bpfExclusiveMode.enabled=true
 ```
 
-#### Unload All AppArmor Profiles
-All AppArmor profiles managed by vArmor will not be unloaded when the Agent exits or vArmor is uninstalled.
-You can use the following option to change this behavior. Default: disabled.
+#### Unload AppArmor profiles on exit
+
+By default, the Agent leaves AppArmor profiles loaded when it exits. With this option enabled, the Agent unloads a managed profile on exit only if its policy file is still present on the node.
 
 ```bash
 --set unloadAllAaProfiles.enabled=true
@@ -222,6 +222,8 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 ## Upgrade
 
 Before upgrading, remove any `serviceAccount.name` and `serviceAccount.create` overrides for the agent or manager. If `varmor-agent` or `varmor-manager` already exists, check that the current Helm release owns the account.
+
+Before upgrading, check that [custom AppArmor rules](../guides/policies_and_rules/custom_rules.md#apparmor-enforcer) do not define extra root profiles. If you use `customProfile`, its root profile must have the same name as the corresponding ArmorProfile.
 
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \

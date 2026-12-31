@@ -34,6 +34,7 @@ import (
 	"github.com/go-logr/logr"
 	k8errors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/cache"
@@ -44,11 +45,11 @@ import (
 	varmorauditor "github.com/bytedance/vArmor/internal/auditor"
 	varmorbehavior "github.com/bytedance/vArmor/internal/behavior"
 	varmorconfig "github.com/bytedance/vArmor/internal/config"
+	apparmorprofile "github.com/bytedance/vArmor/internal/profile/apparmor"
 	varmortypes "github.com/bytedance/vArmor/internal/types"
 	varmorutils "github.com/bytedance/vArmor/internal/utils"
 	varmorinterface "github.com/bytedance/vArmor/pkg/client/clientset/versioned/typed/varmor/v1beta1"
 	varmorinformer "github.com/bytedance/vArmor/pkg/client/informers/externalversions/varmor/v1beta1"
-	varmorlister "github.com/bytedance/vArmor/pkg/client/listers/varmor/v1beta1"
 	varmorapparmor "github.com/bytedance/vArmor/pkg/lsm/apparmor"
 	varmorbpfenforcer "github.com/bytedance/vArmor/pkg/lsm/bpfenforcer"
 	varmormetrics "github.com/bytedance/vArmor/pkg/metrics"
@@ -57,10 +58,7 @@ import (
 	varmorseccomp "github.com/bytedance/vArmor/pkg/seccomp"
 )
 
-const (
-	// maxRetries used for setting the retry times of sync failed
-	maxRetries = 5
-)
+const maxRetries = 5
 
 // bpfProfileEnforcer is the BPF lifecycle used by the agent. Keeping the
 // boundary explicit allows status/retry tests without loading kernel programs.
@@ -72,16 +70,22 @@ type bpfProfileEnforcer interface {
 	Close()
 }
 
+type appArmorProfileStore interface {
+	CleanupLearningProfiles(types.NamespacedName) (bool, error)
+	Apply(types.NamespacedName, string, varmor.ProfileMode) error
+	Remove(types.NamespacedName) error
+	UnloadAll([]types.NamespacedName) error
+}
+
 type Agent struct {
 	varmorInterface          varmorinterface.CrdV1beta1Interface
 	apInformer               varmorinformer.ArmorProfileInformer
-	apLister                 varmorlister.ArmorProfileLister
 	apInformerSynced         cache.InformerSynced
 	queue                    workqueue.RateLimitingInterface
 	appArmorSupported        bool
 	bpfLsmSupported          bool
 	seccompSupported         bool
-	appArmorProfileDir       string
+	appArmorStore            appArmorProfileStore
 	seccompProfileDir        string
 	bpfEnforcer              bpfProfileEnforcer
 	auditor                  *varmorauditor.Auditor
@@ -125,10 +129,8 @@ func NewAgent(
 	agent := Agent{
 		varmorInterface:          varmorInterface,
 		apInformer:               apInformer,
-		apLister:                 apInformer.Lister(),
 		apInformerSynced:         apInformer.Informer().HasSynced,
 		queue:                    workqueue.NewNamedRateLimitingQueue(workqueue.DefaultControllerRateLimiter(), "agent"),
-		appArmorProfileDir:       varmorconfig.AppArmorProfileDir,
 		seccompProfileDir:        varmorconfig.SeccompProfileDir,
 		existingApCount:          0,
 		processedApCount:         0,
@@ -218,15 +220,11 @@ func NewAgent(
 			}
 		}
 
-		log.Info("setup the mock cri-containerd.apparmor.d profile for containerd")
-		profilePath := filepath.Join(agent.appArmorProfileDir, "cri-containerd.apparmor.d")
-		err = saveMockAppArmorProfile(profilePath, containerdDefaultProfile)
-		if err != nil {
-			log.Error(err, "saveMockAppArmorProfile()")
-			return nil, err
-		} else {
-			varmorapparmor.RemoveUnknown()
+		if err := varmorapparmor.CheckParser(); err != nil {
+			return nil, fmt.Errorf("AppArmor requires the vArmor apparmor_parser with --profile-bundle: %w", err)
 		}
+
+		agent.appArmorStore = varmorapparmor.NewStore(varmorconfig.AppArmorProfileDir)
 	}
 
 	// BPF LSM initialization
@@ -447,6 +445,61 @@ func policyIdentityFromArmorProfile(ap *varmor.ArmorProfile) varmorauditor.Polic
 	return id
 }
 
+func (agent *Agent) applyAppArmor(ap *varmor.ArmorProfile) error {
+	// The manager supplies the root. Recheck the live object, since the
+	// queued event may have referred to an earlier version.
+	if ap.Name != ap.Spec.Profile.Name {
+		return fmt.Errorf("AppArmor profile name does not match ArmorProfile name")
+	}
+	key := types.NamespacedName{Namespace: ap.Namespace, Name: ap.Name}
+	if err := agent.appArmorStore.Apply(key, ap.Spec.Profile.AppArmor, ap.Spec.Profile.Mode); err != nil {
+		return err
+	}
+	if completedAppArmorModel(ap) {
+		busy, err := agent.appArmorStore.CleanupLearningProfiles(key)
+		if err != nil {
+			agent.log.Error(err, "deferred AppArmor learning profile cleanup", "key", key.String())
+		}
+		if busy || err != nil {
+			agent.queue.AddAfter(learningCleanup{NamespacedName: key, uid: ap.UID, generation: ap.Generation}, time.Minute)
+		}
+	}
+	return nil
+}
+
+// Duration can survive later policy changes. Only the manager's completed
+// modeling template triggers cleanup, including on restart.
+func completedAppArmorModel(ap *varmor.ArmorProfile) bool {
+	modeling := ap.Spec.BehaviorModeling
+	profile := ap.Spec.Profile
+	return modeling.Duration > 0 && !modeling.Enable && ap.DeletionTimestamp.IsZero() &&
+		profile.Name == ap.Name && profile.Mode == varmor.ProfileModeEnforce &&
+		varmortypes.GetEnforcerType(profile.Enforcer)&varmortypes.AppArmor != 0 &&
+		profile.AppArmor == apparmorprofile.GenerateAlwaysAllowProfile(ap.Name)
+}
+
+// Recheck busy tasks once without replaying the policy or any other enforcer.
+type learningCleanup struct {
+	types.NamespacedName
+	uid        types.UID
+	generation int64
+}
+
+func (agent *Agent) recheckLearningProfiles(item learningCleanup) error {
+	ap, err := agent.varmorInterface.ArmorProfiles(item.Namespace).Get(context.Background(), item.Name, metav1.GetOptions{})
+	if k8errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if ap.UID != item.uid || ap.Generation != item.generation || !completedAppArmorModel(ap) {
+		return nil
+	}
+	_, err = agent.appArmorStore.CleanupLearningProfiles(item.NamespacedName)
+	return err
+}
+
 // handleCreateOrUpdateArmorProfile load or reload AppArmor Profile for containers.
 func (agent *Agent) handleCreateOrUpdateArmorProfile(ap *varmor.ArmorProfile, key string) error {
 	logger := agent.log.WithName("handleCreateOrUpdateArmorProfile()")
@@ -512,31 +565,9 @@ func (agent *Agent) handleCreateOrUpdateArmorProfile(ap *varmor.ArmorProfile, ke
 
 	// AppArmor
 	if (enforcer & varmortypes.AppArmor) != 0 {
-		// Save and load AppArmor profile.
-		logger.Info(fmt.Sprintf("saving the AppArmor profile '%s (%s)' to Node/%s", ap.Spec.Profile.Name, ap.Spec.Profile.Mode, agent.nodeName))
-		profilePath := filepath.Join(agent.appArmorProfileDir, ap.Spec.Profile.Name)
-		err := varmorapparmor.SaveAppArmorProfile(profilePath, ap.Spec.Profile.AppArmor)
-		if err != nil {
-			logger.Error(err, "SaveAppArmorProfile()")
-			errorMessages = append(errorMessages, "SaveAppArmorProfile(): "+err.Error())
-		} else {
-			if yes, _ := varmorapparmor.IsAppArmorProfileLoaded(ap.Spec.Profile.Name); !yes {
-				// Load a new AppArmor profile to kernel for ArmorProfile creation event.
-				logger.Info(fmt.Sprintf("loading '%s (%s)' to Node/%s's kernel", ap.Spec.Profile.Name, ap.Spec.Profile.Mode, agent.nodeName))
-				output, err := varmorapparmor.LoadAppArmorProfile(profilePath, ap.Spec.Profile.Mode)
-				if err != nil {
-					logger.Error(err, "LoadAppArmorProfile()", "output", output)
-					errorMessages = append(errorMessages, "LoadAppArmorProfile(): "+err.Error()+"  output: "+output)
-				}
-			} else {
-				// Update a existing AppArmor profile for ArmorProfile update event.
-				logger.Info(fmt.Sprintf("reloading '%s (%s)' to Node/%s's kernel", ap.Spec.Profile.Name, ap.Spec.Profile.Mode, agent.nodeName))
-				output, err := varmorapparmor.UpdateAppArmorProfile(profilePath, ap.Spec.Profile.Mode)
-				if err != nil {
-					logger.Error(err, "UpdateAppArmorProfile()", "output", output)
-					errorMessages = append(errorMessages, "UpdateAppArmorProfile(): "+err.Error()+"  output: "+output)
-				}
-			}
+		if err := agent.applyAppArmor(ap); err != nil {
+			logger.Error(err, "apply AppArmor profile", "name", ap.Name)
+			errorMessages = append(errorMessages, "apply AppArmor profile: "+err.Error())
 		}
 	}
 
@@ -580,7 +611,7 @@ func (agent *Agent) handleCreateOrUpdateArmorProfile(ap *varmor.ArmorProfile, ke
 	}
 }
 
-func (agent *Agent) handleDeleteArmorProfile(namespace, name, key string) error {
+func (agent *Agent) handleDeleteArmorProfile(namespace, name, key string) {
 	logger := agent.log.WithName("handleDeleteArmorProfile()")
 
 	logger.Info("ArmorProfile deleted", "namespace", namespace, "name", name)
@@ -589,7 +620,7 @@ func (agent *Agent) handleDeleteArmorProfile(namespace, name, key string) error 
 	agent.auditor.DeletePolicyIdentity(name)
 
 	if !agent.appArmorSupported && !agent.bpfLsmSupported {
-		return nil
+		return
 	}
 
 	if modeller, ok := agent.modellers[key]; ok {
@@ -606,21 +637,12 @@ func (agent *Agent) handleDeleteArmorProfile(namespace, name, key string) error 
 		}
 	}
 
-	// AppArmor
 	if agent.appArmorSupported {
-		if loaded, _ := varmorapparmor.IsAppArmorProfileLoaded(name); loaded {
-			logger.Info(fmt.Sprintf("unloading the AppArmor profile ('%s') from Node/%s's kernel", name, agent.nodeName))
-			profilePath := filepath.Join(agent.appArmorProfileDir, name)
-			output, err := varmorapparmor.UnloadAppArmorProfile(profilePath)
-			if err != nil {
-				logger.Error(err, "UnloadAppArmorProfile()", "output", output)
-			}
-
-			logger.Info(fmt.Sprintf("removing the AppArmor profile ('%s') from Node/%s", name, agent.nodeName))
-			err = varmorapparmor.RemoveAppArmorProfile(profilePath)
-			if err != nil {
-				logger.Error(err, "RemoveAppArmorProfile()")
-			}
+		// Retry only the AppArmor removal. Replaying this entire event can
+		// delete a newly created Seccomp or BPF profile with the same name.
+		profile := types.NamespacedName{Namespace: namespace, Name: name}
+		if err := agent.appArmorStore.Remove(profile); err != nil {
+			agent.handleErr(err, profile)
 		}
 	}
 
@@ -633,8 +655,6 @@ func (agent *Agent) handleDeleteArmorProfile(namespace, name, key string) error 
 			logger.Error(err, "RemoveSeccompProfile()")
 		}
 	}
-
-	return nil
 }
 
 func (agent *Agent) syncProfile(key string) error {
@@ -657,7 +677,8 @@ func (agent *Agent) syncProfile(key string) error {
 		if k8errors.IsNotFound(err) {
 			// ArmorProfile delete event
 			logger.V(2).Info("processing ArmorProfile delete event")
-			return agent.handleDeleteArmorProfile(namespace, name, key)
+			agent.handleDeleteArmorProfile(namespace, name, key)
+			return nil
 		} else {
 			logger.Error(err, "agent.varmorInterface.ArmorProfiles().Get()")
 			return err
@@ -687,13 +708,32 @@ func (agent *Agent) handleErr(err error, key interface{}) {
 	agent.queue.Forget(key)
 }
 
+// Retry only the failed AppArmor delete. A new AP may have reused the key.
+func (agent *Agent) retryAppArmorDelete(key types.NamespacedName) error {
+	_, err := agent.varmorInterface.ArmorProfiles(key.Namespace).Get(context.Background(), key.Name, metav1.GetOptions{})
+	if !k8errors.IsNotFound(err) {
+		return err
+	}
+	return agent.appArmorStore.Remove(key)
+}
+
 func (agent *Agent) processNextWorkItem() bool {
 	key, quit := agent.queue.Get()
 	if quit {
 		return false
 	}
 	defer agent.queue.Done(key)
-	err := agent.syncProfile(key.(string))
+	var err error
+	switch item := key.(type) {
+	case learningCleanup:
+		if cleanupErr := agent.recheckLearningProfiles(item); cleanupErr != nil {
+			agent.log.Error(cleanupErr, "AppArmor learning profile cleanup deferred until next sync", "key", item.String())
+		}
+	case types.NamespacedName:
+		err = agent.retryAppArmorDelete(item)
+	case string:
+		err = agent.syncProfile(item)
+	}
 	agent.handleErr(err, key)
 
 	return true
@@ -749,6 +789,20 @@ func (agent *Agent) Run(workers int, stopCh <-chan struct{}) {
 	<-stopCh
 }
 
+func (agent *Agent) unloadAppArmorProfiles() {
+	// Use the informer snapshot, never a global scan of kernel profiles.
+	var keys []types.NamespacedName
+	for _, obj := range agent.apInformer.Informer().GetStore().List() {
+		ap := obj.(*varmor.ArmorProfile)
+		if ap.Name == ap.Spec.Profile.Name && varmortypes.GetEnforcerType(ap.Spec.Profile.Enforcer)&varmortypes.AppArmor != 0 {
+			keys = append(keys, types.NamespacedName{Namespace: ap.Namespace, Name: ap.Name})
+		}
+	}
+	if err := agent.appArmorStore.UnloadAll(keys); err != nil {
+		agent.log.Error(err, "unload AppArmor profiles")
+	}
+}
+
 func (agent *Agent) CleanUp() {
 	agent.log.Info("cleaning up")
 	agent.SetAgentUnready()
@@ -761,8 +815,7 @@ func (agent *Agent) CleanUp() {
 	}
 
 	if agent.appArmorSupported && agent.unloadAllAaProfiles {
-		agent.log.WithName("APPARMOR-ENFORCER").Info("unload all AppArmor profiles")
-		varmorapparmor.UnloadAllAppArmorProfiles(agent.appArmorProfileDir)
+		agent.unloadAppArmorProfiles()
 	}
 
 	if agent.removeAllSeccompProfiles {

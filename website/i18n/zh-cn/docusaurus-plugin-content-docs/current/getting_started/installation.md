@@ -157,9 +157,9 @@ vArmor 的 Agent 默认运行在独立的网络命名空间中，并在端口 `9
 --set bpfExclusiveMode.enabled=true
 ```
 
-#### 卸载所有 AppArmor 配置文件
-当 Agent 退出或 vArmor 被卸载时，所有被 vArmor 管理的 AppArmor profile 都不会被自动卸载。
-您可以使用下面的选项来改变此行为。默认值：关闭。
+#### 退出时卸载 AppArmor 配置文件
+
+Agent 退出时默认保留已加载的 AppArmor profile。启用以下选项后，Agent 会在退出时卸载当前管理的 profile，前提是节点上仍有对应的策略文件。
 
 ```bash
 --set unloadAllAaProfiles.enabled=true
@@ -227,6 +227,8 @@ NetworkProxy enforcer 通过 init 容器注入 iptables 规则来透明地重定
 ## 更新
 
 如果曾为 Agent 或 Manager 配置 `serviceAccount.name` 或 `serviceAccount.create`，请在升级前移除这些设置。若已有名为 `varmor-agent` 或 `varmor-manager` 的账号，请确认它们由当前 Helm Release 管理。
+
+升级前，请检查[自定义 AppArmor 规则](../guides/policies_and_rules/custom_rules.md#apparmor-enforcer)是否定义了额外的根 profile。如果使用了 `customProfile`，其根 profile 名称必须与对应的 ArmorProfile 名称一致。
 
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \

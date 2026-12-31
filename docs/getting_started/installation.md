@@ -152,9 +152,9 @@ Before enabling this option, check VarmorPolicy and VarmorClusterPolicy objects 
 
 On Kubernetes 1.30 and later, both the controller and webhook set the container's AppArmor profile to `Unconfined` and remove any conflicting legacy Kubernetes AppArmor annotation. They preserve a matching `unconfined` annotation. This override applies only to target containers receiving BPF protection. It does not restore earlier profiles when protection is removed.
 
-#### Unload All AppArmor Profiles
-All AppArmor profiles managed by vArmor will not be unloaded when the Agent exits or vArmor is uninstalled.
-You can use the following option to change this behavior. Default: disabled.
+#### Unload AppArmor profiles on exit
+
+By default, the Agent leaves AppArmor profiles loaded when it exits. With this option enabled, the Agent unloads a managed profile on exit only if its policy file is still present on the node.
 
 ```bash
 --set unloadAllAaProfiles.enabled=true
@@ -220,6 +220,8 @@ The NetworkProxy enforcer transparently redirects traffic by injecting iptables 
 ## Upgrade
 
 Before upgrading, remove any `serviceAccount.name` and `serviceAccount.create` overrides for the agent or manager. If `varmor-agent` or `varmor-manager` already exists, check that the current Helm release owns the account. Also [check the manager’s RBAC permissions](existing_workloads.md#admission-and-upgrades).
+
+Before upgrading, check that [custom AppArmor rules](../guides/policies_and_rules/custom_rules.md#apparmor-enforcer) do not define extra root profiles. If you use `customProfile`, its root profile must have the same name as the corresponding ArmorProfile.
 
 ```bash
 helm upgrade varmor varmor-0.10.7.tgz \

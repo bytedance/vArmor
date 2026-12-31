@@ -1,0 +1,2 @@
+# Unified diffs prefix unchanged lines with a space.
+profile-bundle.patch whitespace=-blank-at-eol,-space-before-tab

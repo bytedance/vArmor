@@ -16,150 +16,169 @@
 package apparmor
 
 import (
-	"bufio"
+	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"golang.org/x/sys/unix"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	varmor "github.com/bytedance/vArmor/apis/varmor/v1beta1"
-	lsmutils "github.com/bytedance/vArmor/pkg/lsm/utils"
 )
 
-type templateData struct {
-	DiskDevices []string
+// Store serializes kernel changes, source publication and shutdown. The
+// profile directory and generated root names are reserved for this agent.
+type Store struct {
+	dir, securityFS, procFS string
+	mu                      sync.Mutex
+	closed                  bool
 }
 
-func generateAppArmorProfile(templateContent string, templateData *templateData, f io.Writer) error {
-	t, err := template.New("apparmor_profile").Parse(templateContent)
-	if err != nil {
-		return err
-	}
-	return t.Execute(f, templateData)
+func NewStore(dir string) *Store {
+	return &Store{dir: dir, securityFS: "/sys/kernel/security/apparmor", procFS: "/proc"}
 }
 
-func retrieveTemplateData() (*templateData, error) {
-	data := templateData{}
-
-	// Retrieve the list of Node disk devices.
-	devices, err := lsmutils.RetrieveDiskDeviceList()
-	if err != nil {
-		return nil, err
-	}
-	data.DiskDevices = append(data.DiskDevices, devices...)
-
-	return &data, nil
+func validKey(key types.NamespacedName) bool {
+	return len(validation.IsDNS1123Label(key.Namespace)) == 0 &&
+		len(key.Name) <= 63 && len(validation.IsDNS1123Subdomain(key.Name)) == 0 &&
+		(strings.HasPrefix(key.Name, "varmor-"+key.Namespace+"-") ||
+			strings.HasPrefix(key.Name, "varmor-cluster-"+key.Namespace+"-"))
 }
 
-func SaveAppArmorProfile(fileName string, content string) error {
-	if !strings.Contains(content, "profile") {
-		return fmt.Errorf("the apparmor profile is invalid")
+// Reject links and special files without reading stored policy text.
+func regularFile(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
 	}
-
-	f, err := os.Create(fileName)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	templateData, err := retrieveTemplateData()
-	if err != nil {
-		return err
-	}
-
-	return generateAppArmorProfile(content, templateData, f)
-}
-
-func aaParser(args ...string) (string, error) {
-	out, err := exec.Command("apparmor_parser", args...).CombinedOutput()
-	if err != nil {
-		return string(out), err
-	}
-	return string(out), nil
-}
-
-func LoadAppArmorProfile(path string, mode varmor.ProfileMode) (string, error) {
-	switch mode {
-	case varmor.ProfileModeEnforce:
-		return aaParser("-Ka", path)
-	case varmor.ProfileModeComplain:
-		return aaParser("-KaC", path)
-	default:
-		return "", fmt.Errorf("vArmor doesn't support '%s' mode", mode)
-	}
-}
-
-func UpdateAppArmorProfile(path string, mode varmor.ProfileMode) (string, error) {
-	switch mode {
-	case varmor.ProfileModeEnforce:
-		return aaParser("-Kr", path)
-	case varmor.ProfileModeComplain:
-		return aaParser("-KrC", path)
-	default:
-		return "", fmt.Errorf("vArmor doesn't support '%s' mode", mode)
-	}
-}
-
-func UnloadAppArmorProfile(profilePath string) (string, error) {
-	_, err := os.Stat(profilePath)
-	if err == nil {
-		return aaParser("-R", profilePath)
-	}
-	return "", err
-}
-
-func RemoveAppArmorProfile(profilePath string) error {
-	return os.Remove(profilePath)
-}
-
-func IsAppArmorProfileLoaded(name string) (bool, error) {
-	f, err := os.Open("/sys/kernel/security/apparmor/profiles")
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
-	r := bufio.NewReader(f)
-	for {
-		p, err := r.ReadString('\n')
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return false, err
-		}
-		if strings.HasPrefix(p, name+" ") {
-			return true, nil
-		}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("invalid AppArmor profile file %q", path)
 	}
-	return false, nil
+	return true, nil
 }
 
-// RemoveUnknown remove the unknown AppArmor profiles from kernel.
-//
-// Node: It will only recognize profiles in /etc/apparmor.d, not even its subdirectories
-func RemoveUnknown() (string, error) {
-	out, err := exec.Command("aa-remove-unknown").CombinedOutput()
+func stage(dir string, content []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".varmor-tmp-")
 	if err != nil {
-		return string(out), err
+		return "", err
 	}
-	return string(out), nil
+	_, writeErr := f.Write(content)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
 }
 
-func UnloadAllAppArmorProfiles(profileDir string) {
-	prefix := filepath.Join(profileDir, "varmor-")
+// write performs exactly one securityfs transaction, like libapparmor's
+// write_policy_buffer with set_load. Never retry a short write as a new policy.
+func (s *Store) write(op string, data []byte) error {
+	f, err := os.OpenFile(filepath.Join(s.securityFS, op), os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	n, err := unix.Write(int(f.Fd()), data)
+	closeErr := f.Close()
+	if op == ".remove" && errors.Is(err, unix.ENOENT) {
+		return closeErr
+	}
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	return errors.Join(err, closeErr)
+}
 
-	filepath.WalkDir(profileDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+// Apply compiles once and submits only the validated bundle's raw policy.
+func (s *Store) Apply(key types.NamespacedName, content string, mode varmor.ProfileMode) error {
+	if !validKey(key) {
+		return errors.New("invalid AppArmor profile key")
+	}
+	source, err := render(content)
+	if err != nil {
+		return err
+	}
+	policy, err := compile(source, mode)
+	if err != nil {
+		return err
+	}
+	return s.commit(key, source, policy)
+}
+
+func (s *Store) commit(key types.NamespacedName, source, policy []byte) error {
+	policy, count, err := unpackBundle(policy, key.Name)
+	if err != nil {
+		return err
+	}
+	if count > 1 {
+		support, err := os.ReadFile(filepath.Join(s.securityFS, "features/policy/set_load"))
+		if err != nil || strings.TrimSpace(string(support)) != "yes" {
+			return errors.New("AppArmor subprofiles require atomic policy set_load")
 		}
-		if !d.IsDir() {
-			if strings.HasPrefix(path, prefix) {
-				UnloadAppArmorProfile(path)
-			}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("AppArmor store is closed")
+	}
+	path := filepath.Join(s.dir, key.Name)
+	if _, err := regularFile(path); err != nil {
+		return err
+	}
+	tmp, err := stage(s.dir, source)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	// Like apparmor_parser -r, .replace creates a missing root as well.
+	if err := s.write(".replace", policy); err != nil {
+		return fmt.Errorf("replace AppArmor profile %s: %w", key, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("AppArmor applied but publishing source failed: %w", err)
+	}
+	return nil
+}
+
+// Remove deletes the exact root and its descendants. A delete event can
+// also refer to an AP that never used AppArmor. Never parse a saved file
+// to choose kernel targets.
+func (s *Store) Remove(key types.NamespacedName) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remove(key)
+}
+
+func (s *Store) remove(key types.NamespacedName) error {
+	if !validKey(key) {
+		return errors.New("invalid AppArmor profile key")
+	}
+	path := filepath.Join(s.dir, key.Name)
+	if exists, err := regularFile(path); err != nil || !exists {
+		return err
+	}
+	if err := s.write(".remove", []byte(key.Name+"\x00")); err != nil {
+		return fmt.Errorf("remove AppArmor root %s: %w", key, err)
+	}
+	return os.Remove(path)
+}
+
+// UnloadAll stops new commits and removes only the supplied AppArmor roots.
+func (s *Store) UnloadAll(keys []types.NamespacedName) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	var errs []error
+	for _, key := range keys {
+		if err := s.remove(key); err != nil {
+			errs = append(errs, err)
 		}
-		return nil
-	})
+	}
+	return errors.Join(errs...)
 }

@@ -16,9 +16,9 @@ vArmor 支持用户基于 enforcer 的语法，在 EnhanceProtect 和 DefenseInD
 
 ## AppArmor enforcer
 
-AppArmor enforcer 支持用户根据 AppArmor 的语法定制策略。
+请按 [AppArmor 语法](https://manpages.ubuntu.com/manpages/jammy/man5/apparmor.d.5.html) 在 `.spec.policy.enhanceProtect.appArmorRawRules` 或 `.spec.policy.defenseInDepth.appArmor.appArmorRawRules` 中设置自定义规则。每条规则以逗号结尾。
 
-请参见此 [文档](https://manpages.ubuntu.com/manpages/jammy/man5/apparmor.d.5.html) 在 `.spec.policy.enhanceProtect.appArmorRawRules` 或 `.spec.policy.defenseInDepth.appArmor.appArmorRawRules` 字段中设置自定义规则。请确保每条规则以 ',' 结尾。
+只有受信任的安全管理员应有权编写原生策略。Agent 在节点上检查编译结果。每个 ArmorProfile 只能管理与其同名的根 profile，以及该根下的子 profile 和 hat。此限制同样适用于 include 引入的定义和 DefenseInDepth 的 `customProfile`。额外的独立根、其他 AppArmor 命名空间或缺失父节点的定义会被拒绝，节点上报 `Failed`，不会提交本次 AppArmor 配置。其他 enforcer 独立处理。Profile 树校验不限制规则本身的权限或执行挂接范围。请确保不同命名空间内的策略也使用不同的根名。
 
 **示例：**
 
