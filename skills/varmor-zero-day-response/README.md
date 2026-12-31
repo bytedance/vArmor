@@ -46,7 +46,7 @@ Query a name for the field, verified stable range, applicable Enforcers and avai
 
 `unmapped` lists Enforcers missing fragments. Keep `referenceOnly` results as drafts, including unversioned queries, hardening and attack protection. Attack protection assumes no executable targets. Only vulnerability mitigations support guarded replacement. Verify service egress prerequisites for IngressNightmare.
 
-Append only the applicable observe entries under spec.policy.enhanceProtect. Keep existing enforcement and global switches. After evidence review and separate approval replace only these temporary entries with the built-in. Reassess overlaps and drift before writing.
+Use the same `--observe-enforcer BPF` in both mapped steps for BPF-only observation. Repeat for multiple Enforcers or omit for all applicable ones. The built-in still applies to all applicable policy Enforcers. Review `unobservedEnforcers` separately before replacement. Append only the selected observe entries under spec.policy.enhanceProtect. Keep existing enforcement and global switches. After evidence review and separate approval replace only these temporary entries with the built-in. Reassess overlaps and drift before writing.
 
 ## Limits
 

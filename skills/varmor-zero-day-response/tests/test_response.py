@@ -147,6 +147,49 @@ class MappingTest(unittest.TestCase):
             self.assertEqual([op["op"] for op in review["patch"][2:]], ["remove", "remove", "add"])
             self.assertEqual(review["patch"][1]["value"], "5")
 
+    def test_select_observation_enforcers_cli(self):
+        rule = "copy-fail-mitigation"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base = candidate()
+            original_ep = {"appArmorRawRules": [{"rules": "deny /example w,"}]}
+            base["spec"]["policy"].update(enforcer="AppArmorBPFSeccomp", enhanceProtect=original_ep)
+            original = dict(base, metadata=dict(base["metadata"], uid="id", resourceVersion="4"))
+            (folder / "original").write_text(json.dumps(original))
+            cmd = [sys.executable, ROOT / "scripts/guard.py", "candidate", "--version", "0.10.7"]
+            observe = cmd + ["--baseline", "original", "--observe-rule", rule]
+            replace = cmd + ["--baseline", "live", "--replace-rule", rule, "--original", "original"]
+            raw = mitigation.lookup(rule)["observe"]
+            for selected in (["BPF"], ["AppArmor"], ["BPF", "AppArmor"]):
+                with self.subTest(selected=selected):
+                    flags = [arg for e in selected for arg in ("--observe-enforcer", e)]
+                    obj = copy.deepcopy(base)
+                    for engine in selected:
+                        guard.append_fragment(obj["spec"]["policy"]["enhanceProtect"], raw[engine])
+                    (folder / "candidate").write_text(json.dumps(obj))
+                    review = json.loads(subprocess.check_output(observe + flags, cwd=folder))
+                    self.assertEqual(set(review["observationEnforcers"]), set(selected))
+                    self.assertEqual(review["builtInEnforcers"], ["AppArmor", "BPF"])
+                    self.assertEqual(set(review["unobservedEnforcers"]), set(raw) - set(selected))
+                    self.assertEqual("coverageWarning" in review, len(selected) == 1)
+                    self.assertFalse(review["seccompRecreation"])
+                    paths = {op["path"] for op in review["patch"][2:]}
+                    self.assertEqual(paths, {"/spec/policy/enhanceProtect/" + k for e in selected for k in raw[e]})
+                    live = dict(obj, metadata=dict(original["metadata"], resourceVersion="5"))
+                    (folder / "live").write_text(json.dumps(live))
+                    final = copy.deepcopy(base)
+                    final["spec"]["policy"]["enhanceProtect"]["vulMitigationRules"] = [rule]
+                    (folder / "candidate").write_text(json.dumps(final))
+                    swap = json.loads(subprocess.check_output(replace + flags, cwd=folder))
+                    self.assertEqual(swap["unobservedEnforcers"], review["unobservedEnforcers"])
+                    self.assertEqual({op["path"] for op in swap["patch"][2:-1]}, paths)
+                    self.assertEqual(swap["patch"][-1]["value"], [rule])
+                    if selected == ["BPF"]:
+                        for wrong in ([], ["AppArmor"], ["BPF", "BPF"], ["Seccomp"]):
+                            args = [arg for e in wrong for arg in ("--observe-enforcer", e)]
+                            proc = subprocess.run(replace + args, cwd=folder, capture_output=True)
+                            self.assertNotEqual(proc.returncode, 0)
+
     def test_bpf_file_permissions_overlap(self):
         rule = "runc-override-mitigation"
         raw = mitigation.lookup(rule, "0.10.7", "BPF")["observe"]["BPF"]["bpfRawRules"]

@@ -14,7 +14,9 @@ python3 scripts/mitigation.py copy-fail-mitigation --version v0.10.7 --enforcer 
 
 Use the actual version and full Enforcer combination. Without a version, output is reference only. Without an Enforcer, results are alternatives. Query by name first. Use --list with --field hardeningRules, attackProtectionRules or vulMitigationRules for discovery. Results group aliases by shared metadata. Check requires and unmapped. Missing fragments mean incomplete observation. Keep referenceOnly results as drafts. Only vulMitigationRules support guarded replacement. Attack protection fragments assume no executable targets and built-ins belong in attackProtectionRules[].rules.
 
-Append only the list items under each applicable observe entry to the corresponding spec.policy.enhanceProtect path. Never paste the wrapper or replace existing lists. Verify matching scope including targets, paths, permissions, syscall arguments and any required feature gate. For IngressNightmare verify the actual admission Service, endpoints and egress clients.
+Choose the smallest set of applicable Enforcers that can answer the business question with reliable evidence and minimal impact. Keep the policy enforcer unchanged. For Copy Fail, BPF alone may suffice to observe AF_ALG use. Check BPF loading and audit delivery first. The final built-in can also affect AppArmor.
+
+Append only the list items under each selected observe entry to the corresponding spec.policy.enhanceProtect path. Never paste the wrapper or replace existing lists. Verify matching scope including targets, paths, permissions, syscall arguments and any required feature gate. For IngressNightmare verify the actual admission Service, endpoints and egress clients.
 
 AppArmor audit rules can grant access. Compare against the effective baseline and preserve peer restrictions. For example, an unscoped ptrace read grant could widen the default profile.
 

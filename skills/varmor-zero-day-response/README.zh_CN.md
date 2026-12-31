@@ -48,7 +48,7 @@ python3 scripts/mitigation.py copy-fail-mitigation --version v0.10.7 --enforcer 
 
 `unmapped` 列出缺少观察片段的 Enforcer。`referenceOnly` 为真时仅供起草，包括未指定版本、加固和攻击防护。攻击防护片段假设未设置可执行文件 targets。仅漏洞缓解支持脚本校验替换。IngressNightmare 还需核实服务出口控制开关及实际 Service。
 
-输出的 observe 按 Enforcer 区分。只把适用片段中的列表项追加到 spec.policy.enhanceProtect 对应位置。助手会优先保留原有拦截，单独观察新规则。复评通过并再次获批后，用正式内置规则替换本次临时规则。已有规则重叠或观察期间配置变化时先重新核查。
+观察和替换两步可用相同的 `--observe-enforcer BPF` 只观察 BPF，多选时重复该参数，省略时校验全部适用片段。正式内置规则仍作用于策略中所有适用的 Enforcer，切换前需单独评估 `unobservedEnforcers`。只把选中片段的列表项追加到 spec.policy.enhanceProtect 对应位置。助手会优先保留原有拦截，单独观察新规则。复评通过并再次获批后，用正式内置规则替换本次临时规则。已有规则重叠或观察期间配置变化时先重新核查。
 
 ## 变更边界
 

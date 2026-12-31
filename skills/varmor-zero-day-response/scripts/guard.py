@@ -200,7 +200,7 @@ def append_fragment(parent, fragment):
             existing.extend(value)
 
 
-def check_mapped(obj, live, name, version, original=None):
+def check_mapped(obj, live, name, version, original=None, *, observe_enforcers=None):
     """Check one scoped observation, or its atomic replacement from a saved baseline."""
     require(live and version, "mapped changes need a live baseline and exact version")
     start = original if original is not None else live
@@ -212,6 +212,10 @@ def check_mapped(obj, live, name, version, original=None):
             "observation target changed")
     mapping = lookup(name, version, start["spec"]["policy"]["enforcer"])
     require(mapping["rule"] in SUPPORT, "mapped replacement requires a vulnerability mitigation")
+    applicable = mapping["enforcers"]
+    selected = applicable if observe_enforcers is None else observe_enforcers
+    require(selected and len(selected) == len(set(selected)) and set(selected) <= mapping["observe"].keys(),
+            "select distinct observation enforcers from " + ", ".join(applicable))
     # Validate the intended final append with the same checks as direct enforcement.
     final = dict(obj, spec=copy.deepcopy(start["spec"]))
     final_ep = final["spec"]["policy"]["enhanceProtect"]
@@ -221,7 +225,10 @@ def check_mapped(obj, live, name, version, original=None):
     observed = copy.deepcopy(start["spec"])
     observed_ep = observed["policy"]["enhanceProtect"]
     fields = []
-    for fragment in mapping["observe"].values():
+    for engine in applicable:
+        if engine not in selected:
+            continue
+        fragment = mapping["observe"][engine]
         append_fragment(observed_ep, fragment)
         fields.extend(fragment)
     if original is None:
@@ -231,6 +238,13 @@ def check_mapped(obj, live, name, version, original=None):
         require(dump(live["spec"]) == dump(observed), "observation drift or wrong snapshot")
         require(dump(obj["spec"]) == dump(final["spec"]), "expected only the reviewed replacement")
         fields.append("vulMitigationRules")
+    result["observationEnforcers"] = [e for e in applicable if e in selected]
+    result["builtInEnforcers"] = applicable
+    result["unobservedEnforcers"] = [e for e in applicable if e not in selected]
+    if result["unobservedEnforcers"]:
+        result["coverageWarning"] = (
+            "Review the impact of unobserved enforcers separately before replacement. "
+            "The built-in applies to all applicable policy enforcers.")
     result["mappedRule"] = mapping["rule"]
     result["version"] = mapping["version"]
     result["phase"] = "observe" if original is None else "replace"
@@ -258,6 +272,8 @@ def main():
     mode.add_argument("--observe-together", action="store_true", help="review explicit temporary relaxation")
     mode.add_argument("--observe-rule", metavar="RULE", help="append the mapped audit-only fragment")
     mode.add_argument("--replace-rule", metavar="RULE", help="replace observation with the built-in")
+    parser.add_argument("--observe-enforcer", action="append", choices=("AppArmor", "BPF", "Seccomp"),
+                        help="repeat for each selected enforcer in both mapped steps (default: all applicable)")
     parser.add_argument("--version", help="exact stable tag for mapped changes")
     parser.add_argument("--original", type=Path, help="policy JSON before --observe-rule")
     parser.add_argument("--joint-original", type=Path, help="enforcing snapshot before joint observation")
@@ -280,10 +296,11 @@ def main():
                 original = json.loads(args.original.read_bytes(), object_pairs_hook=unique)
                 require(isinstance(original, dict), "invalid original snapshot")
             rule = args.observe_rule if args.observe_rule is not None else args.replace_rule
-            review = check_mapped(candidate, base, rule,
-                                  args.version, original)
+            review = check_mapped(candidate, base, rule, args.version, original,
+                                  observe_enforcers=args.observe_enforcer)
         else:
-            require(args.original is None and args.version is None, "unexpected mapping arguments")
+            require(args.original is None and args.version is None and not args.observe_enforcer,
+                    "unexpected mapping arguments")
             review = check(candidate, base, args.promote, enforce_existing=args.enforce_existing,
                            observe_together=args.observe_together, seccomp_reviewed=args.seccomp_reviewed,
                            joint_original=original)
