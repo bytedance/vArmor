@@ -26,6 +26,8 @@ RUNTIME_FILES = (
     'references/schedule.md',
     'scripts/changes.py',
     'scripts/guard.py',
+    'scripts/builtins.json',
+    'scripts/mitigation.py',
     'scripts/window.py',
 )
 DEVELOPMENT_FILES = ('.gitignore', 'package.py', 'tests/test_response.py')

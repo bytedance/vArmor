@@ -33,6 +33,23 @@ python3 install.py --tool claude --project /path/to/project
 
 将示例网址换成实际公告页。每个来源使用唯一、稳定的 `id` 记录进度，`scope` 说明适用范围。不要在网址中放入凭据。清单供助手选择检索入口，实际访问取决于宿主工具和权限。
 
+## 查询内置规则对应的自定义观察规则
+
+在 Skill 目录运行以下命令。只输入规则名即可查看各 Enforcer 的片段，指定版本和 Enforcer 可筛选结果。
+
+~~~sh
+python3 scripts/mitigation.py --list --field vulMitigationRules
+python3 scripts/mitigation.py disable-shell --version v0.10.7 --enforcer BPF
+python3 scripts/mitigation.py copy-fail-mitigation
+python3 scripts/mitigation.py copy-fail-mitigation --version v0.10.7 --enforcer BPF
+~~~
+
+单条查询返回策略字段、已核对的正式版范围、适用 Enforcer 和可用观察片段。用 `--list` 按组列出全部名称，也可按版本、Enforcer 或字段过滤。v0.10.7 有 102 个名称（含别名），其中加固 63、攻击防护 34、漏洞缓解 5。已核对 v0.9.0–v0.9.2 和 v0.10.0–v0.10.7。
+
+`unmapped` 列出缺少观察片段的 Enforcer。`referenceOnly` 为真时仅供起草，包括未指定版本、加固和攻击防护。攻击防护片段假设未设置可执行文件 targets。仅漏洞缓解支持脚本校验替换。IngressNightmare 还需核实服务出口控制开关及实际 Service。
+
+输出的 observe 按 Enforcer 区分。只把适用片段中的列表项追加到 spec.policy.enhanceProtect 对应位置。助手会优先保留原有拦截，单独观察新规则。复评通过并再次获批后，用正式内置规则替换本次临时规则。已有规则重叠或观察期间配置变化时先重新核查。
+
 ## 变更边界
 
 Skill 提供操作指导和辅助检查。实际权限由宿主工具和集群访问控制决定。报告会区分理论覆盖、实际注入和运行证据。服务端预检需要对应写权限。每次策略变更均需通过预检并获得单独批准。业务负载由用户管理。

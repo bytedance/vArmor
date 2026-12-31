@@ -33,6 +33,21 @@ Edit [sources.json](references/sources.json) or provide a separate JSON array an
 
 Replace the example URL with a real advisory page. Use a unique, stable ID for progress and describe relevance in scope. Keep credentials out of URLs. The assistant selects relevant sources using available host tools.
 
+## Map built-ins to independent observation rules
+
+~~~sh
+python3 scripts/mitigation.py --list --field vulMitigationRules
+python3 scripts/mitigation.py disable-shell --version v0.10.7 --enforcer BPF
+python3 scripts/mitigation.py copy-fail-mitigation
+python3 scripts/mitigation.py copy-fail-mitigation --version v0.10.7 --enforcer BPF
+~~~
+
+Query a name for the field, verified stable range, applicable Enforcers and available observation fragments. Use `--list` for grouped results, optionally filtering by version, Enforcer or field. At v0.10.7 there are 102 names including aliases (63 hardening, 34 attack protection, 5 vulnerability mitigation). Checks cover v0.9.0–v0.9.2 and v0.10.0–v0.10.7.
+
+`unmapped` lists Enforcers missing fragments. Keep `referenceOnly` results as drafts, including unversioned queries, hardening and attack protection. Attack protection assumes no executable targets. Only vulnerability mitigations support guarded replacement. Verify service egress prerequisites for IngressNightmare.
+
+Append only the applicable observe entries under spec.policy.enhanceProtect. Keep existing enforcement and global switches. After evidence review and separate approval replace only these temporary entries with the built-in. Reassess overlaps and drift before writing.
+
 ## Limits
 
 The skill provides guidance and local checks. Host tools and cluster access controls enforce permissions. Server preview needs corresponding write permissions. Interactive changes require preview and separate approval. Overlapping policies do not merge. Observe on an isolated target or append built-ins to the effective EnhanceProtect policy, keeping its current mode. Confirm the business risk before direct enforcement. Joint observation can relax existing rules and AppArmor/BPF defaults. It needs separate consent, a recovery plan and a named-target VP using only built-ins. Review again before promotion.

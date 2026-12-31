@@ -14,7 +14,7 @@ Select one starting guide. Load another only when the user requests that stage o
 | --- | --- | --- |
 | Find recent issues or assess a known advisory | [Intelligence](references/intelligence.md) | Digest or per-variant assessment with sources and patch advice |
 | Check actual exposure or existing protection | [Environment](references/environment.md) | Scoped findings, evidence and unknowns |
-| Recommend or draft mitigation | [Policy](references/policy.md) | Coverage decision, conflicts, candidate and diff |
+| Look up a built-in, recommend or draft mitigation | [Policy](references/policy.md) | Coverage decision, conflicts, candidate and diff |
 | Check a candidate or request server preview | [Preflight](references/preflight.md) | Local checks or authorized admission result |
 | Deploy, promote or restore after joint observation | [Deployment](references/deploy.md) | Approved change and verified status |
 | Review an existing observation window | [Observation](references/observation.md) | Runtime evidence and next decision |

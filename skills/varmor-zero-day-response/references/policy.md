@@ -2,19 +2,27 @@
 
 Compare the requested release with the installation. Use the versioned Markdown pages selected through the entry point and any supplied schema. Only for unresolved fields or behavior, inspect the specific type in apis/varmor/v1beta1 or the relevant generator under internal/profile at the [matching tag](https://github.com/bytedance/vArmor/tags). Mark unverifiable support as unknown.
 
-Repository examples to verify per version, under spec.policy.enhanceProtect.vulMitigationRules:
+## Observe a new rule independently
 
-| Rule | Enforcer and normal operations to check |
-| --- | --- |
-| copy-fail-mitigation | AppArmor or BPF, AF_ALG users |
-| dirty-pipe-mitigation | Seccomp, splice-based I/O |
-| runc-override-mitigation | AppArmor or BPF, writes to matching runc paths |
-| cgroups-lxcfs-escape-mitigation | AppArmor or BPF, cgroup management |
-| ingress-nightmare-mitigation | BPF on egress clients, requires service egress control and matching admission Service name and namespace (ingress-nginx or kube-system) |
+Prefer built-ins for enforcement. On an existing enforcing EnhanceProtect policy, first try an equivalent audit-only custom rule in the same policy. Preserve the global flags, generated baseline and every existing rule. Use the offline lookup from the skill directory:
+
+~~~sh
+python3 scripts/mitigation.py --list --field vulMitigationRules
+python3 scripts/mitigation.py disable-shell --version v0.10.7 --enforcer BPF
+python3 scripts/mitigation.py copy-fail-mitigation --version v0.10.7 --enforcer BPF
+~~~
+
+Use the actual version and full Enforcer combination. Without a version, output is reference only. Without an Enforcer, results are alternatives. Query by name first. Use --list with --field hardeningRules, attackProtectionRules or vulMitigationRules for discovery. Results group aliases by shared metadata. Check requires and unmapped. Missing fragments mean incomplete observation. Keep referenceOnly results as drafts. Only vulMitigationRules support guarded replacement. Attack protection fragments assume no executable targets and built-ins belong in attackProtectionRules[].rules.
+
+Append only the list items under each applicable observe entry to the corresponding spec.policy.enhanceProtect path. Never paste the wrapper or replace existing lists. Verify matching scope including targets, paths, permissions, syscall arguments and any required feature gate. For IngressNightmare verify the actual admission Service, endpoints and egress clients.
+
+AppArmor audit rules can grant access. Compare against the effective baseline and preserve peer restrictions. For example, an unscoped ptrace read grant could widen the default profile.
+
+Custom AppArmor text, BPF qualifiers and Seccomp actions can differ per rule. Verify overlaps, duplicate matches, shared BPF ptrace mode and Seccomp argument merging. Existing denials can mask audit hits. Matching coverage does not prove blocking is safe. When no built-in fits, suggest separately controlled custom observation and enforcement drafts.
 
 ## If another policy matches
 
-The injector selects one matching policy, checking cluster policies first. A second overlapping policy cannot independently observe new built-ins alongside the original enforcement. Verify actual ownership. Offer the user these choices before drafting a change:
+The injector selects one matching policy, checking cluster policies first. A second overlapping policy cannot independently observe new built-ins alongside the original enforcement. Verify actual ownership. If independent observation is unsuitable, offer these alternatives:
 
 - Test on an isolated, non-overlapping target to preserve production enforcement.
 - Append to the effective EnhanceProtect policy in its current mode. If enforcing, explain immediate business impact and ask whether to skip observation. If observing, evaluate all relevant rules together.

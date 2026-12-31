@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts import changes, guard, window
+from scripts import changes, guard, mitigation, window
 
 
 def candidate():
@@ -29,6 +29,193 @@ def candidate():
                 "vulMitigationRules": ["copy-fail-mitigation"]}},
         },
     }
+
+
+class MappingTest(unittest.TestCase):
+    def test_catalog_filters_and_retired_names(self):
+        for version, counts in [("0.9.0", [4, 63, 27]), ("0.9.2", [4, 63, 31]),
+                                ("0.10.0", [4, 63, 34]), ("0.10.7", [5, 63, 34])]:
+            for field, count in zip(mitigation.FIELDS, counts):
+                groups = mitigation.list_rules(version, field=field)
+                self.assertEqual(sum(len(g["rules"]) for g in groups), count)
+                for group in groups:
+                    for name in group["rules"]:
+                        item = mitigation.lookup(name, version)
+                        self.assertEqual(item["field"], field)
+                        self.assertEqual(item["referenceOnly"], field != mitigation.VUL)
+                        self.assertEqual(set(item["observe"]) | set(item["unmapped"]), set(item["enforcers"]))
+        retired = "disallow-access-k8s-sensitive-files"
+        self.assertIn("v0.9.2", mitigation.lookup(retired)["verifiedStableTags"])
+        with self.assertRaises(ValueError):
+            mitigation.lookup(retired, "0.10.0")
+        with self.assertRaises(ValueError):
+            mitigation.list_rules("0.10.8")
+
+    def test_partial_observation_and_enforcer_selection(self):
+        cap = mitigation.lookup("disable-cap-sys-admin", "0.10.7")
+        self.assertEqual(cap["unmapped"], ["BPF"])
+        self.assertIn("audit capability sys_admin,", cap["observe"]["AppArmor"]["appArmorRawRules"][0]["rules"])
+        self.assertEqual(mitigation.lookup("disallow-create-user-ns")["enforcers"], ["Seccomp"])
+        self.assertEqual(mitigation.lookup("copy-fail-mitigation", "0.10.7", "BPF")["enforcers"], ["BPF"])
+        self.assertEqual(len(mitigation.SUPPORT), 5)
+        with self.assertRaises(ValueError):
+            mitigation.lookup("disable-shell", "0.10.7", "Seccomp")
+
+    def test_release_boundaries(self):
+        rule = "COPY_FAIL_MITIGATION"
+        for version in ("v0.10.0", "0.10.1-beta.1", "0.10.8", "main", "0.9.1"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                mitigation.lookup(rule, version)
+        for version in ("0.10.1", "v0.10.7"):
+            result = mitigation.lookup(rule, version, "AppArmorBPF")
+            self.assertEqual(set(result["observe"]), {"AppArmor", "BPF"})
+        with self.assertRaises(ValueError):
+            mitigation.lookup(rule, "0.10.7", "Seccomp")
+        with self.assertRaises(ValueError):
+            mitigation.lookup("missing")
+        ingress = "ingress-nightmare-mitigation"
+        self.assertEqual(mitigation.lookup(ingress, "0.9.1")["requires"], "PodServiceEgressControl")
+        self.assertEqual(mitigation.lookup(ingress, "0.9.2")["requires"], "ServiceEgressControl")
+
+    def test_preserve_custom_rules_and_replace(self):
+        for rule, engines in mitigation.SUPPORT.items():
+            for engine in sorted(engines):
+                with self.subTest(rule=rule, engine=engine):
+                    base = candidate()
+                    base["spec"]["policy"]["enforcer"] = engine
+                    original = {"hardeningRules": ["prior"], "auditViolations": False}
+                    if engine == "BPF":
+                        original["bpfRawRules"] = {"files": [
+                            {"pattern": "/example", "permissions": ["read"], "qualifiers": ["deny"]}]}
+                    elif engine == "AppArmor":
+                        original["appArmorRawRules"] = [{"rules": "deny /example r,"}]
+                    else:
+                        original["syscallRawRules"] = [{"names": ["mount"], "action": "SCMP_ACT_ERRNO"}]
+                    base["spec"]["policy"]["enhanceProtect"] = original
+                    final = copy.deepcopy(base)
+                    final["spec"]["policy"]["enhanceProtect"]["vulMitigationRules"] = [rule]
+                    candidate_obj = copy.deepcopy(base)
+                    ep = candidate_obj["spec"]["policy"]["enhanceProtect"]
+                    raw = mitigation.lookup(rule, "0.10.7", engine)["observe"][engine]
+                    guard.append_fragment(ep, raw)
+                    base["metadata"].update(uid="id", resourceVersion="7")
+                    result = guard.check_mapped(candidate_obj, base, rule, "0.10.7")
+                    self.assertFalse(result["relaxesEnforcement"])
+                    self.assertEqual(result["seccompRecreation"], engine == "Seccomp")
+                    self.assertEqual(result["patch"][-1]["path"].split("/")[-1], next(iter(raw)))
+                    candidate_obj["metadata"].update(uid="id", resourceVersion="9")
+                    result = guard.check_mapped(final, candidate_obj, rule, "0.10.7", base)
+                    self.assertEqual(result["patch"][1]["value"], "9")
+                    restored = copy.deepcopy(ep)
+                    for op in result["patch"][2:]:
+                        key = op["path"].split("/")[-1]
+                        if op["op"] == "remove":
+                            del restored[key]
+                        else:
+                            restored[key] = op["value"]
+                    self.assertEqual(restored, final["spec"]["policy"]["enhanceProtect"])
+                    ep["allowViolations"] = True
+                    with self.assertRaises(ValueError):
+                        guard.check_mapped(final, candidate_obj, rule, "0.10.7", base)
+
+    def test_combined_change_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base = candidate()
+            base["metadata"].update(uid="id", resourceVersion="4")
+            base["spec"]["policy"].update(enforcer="AppArmorBPF", enhanceProtect={})
+            (folder / "original").write_text(json.dumps(base))
+            obj = candidate()
+            obj["spec"]["policy"].update(enforcer="AppArmorBPF", enhanceProtect={})
+            ep = obj["spec"]["policy"]["enhanceProtect"]
+            rule = "copy-fail-mitigation"
+            mapping = mitigation.lookup(rule, "v0.10.1", "AppArmorBPF")["observe"]
+            ep.update(mapping["AppArmor"])
+            ep.update(mapping["BPF"])
+            (folder / "candidate").write_text(json.dumps(obj))
+            cmd = [sys.executable, ROOT / "scripts/guard.py", "candidate", "--version", "v0.10.1"]
+            review = json.loads(subprocess.check_output(
+                cmd + ["--baseline", "original", "--observe-rule", rule], cwd=folder))
+            self.assertEqual([op["op"] for op in review["patch"]], ["test", "test", "add", "add"])
+            live = dict(obj, metadata=dict(base["metadata"], resourceVersion="5"))
+            (folder / "live").write_text(json.dumps(live))
+            obj["spec"]["policy"]["enhanceProtect"] = {"vulMitigationRules": [rule]}
+            (folder / "candidate").write_text(json.dumps(obj))
+            cmd += ["--baseline", "live", "--replace-rule", rule]
+            self.assertNotEqual(subprocess.run(cmd, cwd=folder, capture_output=True).returncode, 0)
+            review = json.loads(subprocess.check_output(cmd + ["--original", "original"], cwd=folder))
+            self.assertEqual([op["op"] for op in review["patch"][2:]], ["remove", "remove", "add"])
+            self.assertEqual(review["patch"][1]["value"], "5")
+
+    def test_bpf_file_permissions_overlap(self):
+        rule = "runc-override-mitigation"
+        raw = mitigation.lookup(rule, "0.10.7", "BPF")["observe"]["BPF"]["bpfRawRules"]
+        for permissions in (["w"], ["W"], ["read", "write"], ["a"], ["append"], ["*"], ["ALL"]):
+            with self.subTest(permissions=permissions):
+                base = candidate()
+                old = {"pattern": "/**/runc", "permissions": permissions, "qualifiers": ["deny"]}
+                base["spec"]["policy"]["enhanceProtect"] = {"bpfRawRules": {"files": [old]}}
+                obj = copy.deepcopy(base)
+                obj["spec"]["policy"]["enhanceProtect"]["bpfRawRules"]["files"].extend(raw["files"])
+                base["metadata"].update(uid="id", resourceVersion="7")
+                with self.assertRaisesRegex(ValueError, "overlapping BPF"):
+                    guard.check_mapped(obj, base, rule, "0.10.7")
+        existing = {"files": [{"pattern": "/**/runc", "permissions": ["r"], "qualifiers": ["deny"]}]}
+        guard.append_fragment(existing, raw)
+        self.assertEqual(len(existing["files"]), 2)
+
+    def test_bpf_cross_list_overlap(self):
+        raw = mitigation.lookup("runc-override-mitigation", "0.10.7", "BPF")["observe"]["BPF"]
+        for permissions in (["w"], ["x", "append"], ["all"]):
+            with self.subTest(permissions=permissions):
+                base = candidate()
+                old = {"pattern": "/**/runc", "permissions": permissions, "qualifiers": ["deny"]}
+                ep = {"bpfRawRules": {"processes": [old]}}
+                base["spec"]["policy"]["enhanceProtect"] = ep
+                obj = copy.deepcopy(base)
+                obj["spec"]["policy"]["enhanceProtect"]["bpfRawRules"].update(raw["bpfRawRules"])
+                base["metadata"].update(uid="id", resourceVersion="7")
+                with self.assertRaisesRegex(ValueError, "overlapping BPF"):
+                    guard.check_mapped(obj, base, "runc-override-mitigation", "0.10.7")
+
+        existing = {"processes": [{"pattern": "/**/runc", "permissions": ["x"], "qualifiers": ["deny"]}]}
+        guard.append_fragment(existing, raw["bpfRawRules"])
+        self.assertEqual(existing["files"], raw["bpfRawRules"]["files"])
+        self.assertEqual(len(existing["processes"]), 1)
+
+    def test_bpf_socket_overlap(self):
+        raw = mitigation.lookup("copy-fail-mitigation", "0.10.7", "BPF")["observe"]["BPF"]
+        for domains in (["ALG"], ["inet", "alg"], ["all"], ["*"]):
+            existing = {"sockets": [{"domains": domains, "qualifiers": ["deny"]}]}
+            with self.assertRaisesRegex(ValueError, "overlapping BPF"):
+                guard.append_fragment(existing, raw["bpfRawRules"]["network"])
+        guard.append_fragment({"sockets": [{"domains": ["inet"]}]}, raw["bpfRawRules"]["network"])
+
+    def test_no_unscoped_ptrace_grant(self):
+        result = mitigation.lookup("disallow-access-procfs-root", "0.10.7", "AppArmor")
+        self.assertEqual(result["unmapped"], ["AppArmor"])
+        self.assertEqual(result["observe"], {})
+
+    def test_reject_overlap_and_switch_changes(self):
+        with self.assertRaises(ValueError):
+            guard.append_fragment({"sockets": [{"domains": ["alg"], "qualifiers": ["deny"]}]},
+                                  {"sockets": [{"domains": ["alg"], "qualifiers": ["audit"]}]})
+
+        base = candidate()
+        base["spec"]["policy"]["enforcer"] = "Seccomp"
+        base["spec"]["policy"]["enhanceProtect"] = {}
+        obj = copy.deepcopy(base)
+        base["metadata"].update(uid="uid", resourceVersion="2")
+        rule = "dirty-pipe-mitigation"
+        obj["spec"]["policy"]["enhanceProtect"] = mitigation.lookup(rule)["observe"]["Seccomp"]
+        review = guard.check_mapped(obj, base, rule, "0.10.7")
+        self.assertEqual(review["patch"][-1]["value"][0]["action"], "SCMP_ACT_LOG")
+        obj["spec"]["policy"]["enhanceProtect"]["auditViolations"] = True
+        with self.assertRaises(ValueError):
+            guard.check_mapped(obj, base, rule, "0.10.7")
+        with self.assertRaises(ValueError):
+            guard.append_fragment({"syscallRawRules": [{"names": ["splice"], "action": "SCMP_ACT_ERRNO"}]},
+                                  mitigation.lookup(rule)["observe"]["Seccomp"])
 
 
 class GuardTest(unittest.TestCase):
@@ -90,6 +277,29 @@ class GuardTest(unittest.TestCase):
                 obj = candidate()
                 obj["spec"]["policy"]["enhanceProtect"][field] = value
                 guard.check(obj)
+
+    def test_rollout_setting_is_preserved_only_on_update(self):
+        self.obj["spec"]["updateExistingWorkloads"] = True
+        with self.assertRaises(ValueError):
+            guard.check(self.obj)
+        self.base["spec"]["updateExistingWorkloads"] = True
+        self.ep["vulMitigationRules"].append("runc-override-mitigation")
+        review = guard.check(self.obj, self.base)
+        self.assertIn("rolloutWarning", review)
+        self.assertEqual([op["path"] for op in review["patch"] if op["op"] != "test"],
+                         ["/spec/policy/enhanceProtect/vulMitigationRules"])
+        self.obj["spec"]["updateExistingWorkloads"] = False
+        with self.assertRaises(ValueError):
+            guard.check(self.obj, self.base)
+        del self.obj["spec"]["updateExistingWorkloads"]
+        with self.assertRaises(ValueError):
+            guard.check(self.obj, self.base)
+        del self.base["spec"]["updateExistingWorkloads"]
+        self.assertNotIn("rolloutWarning", guard.check(self.obj, self.base))
+        for obj in (self.base, self.obj):
+            obj["spec"]["updateExistingWorkloads"] = "true"
+        with self.assertRaises(ValueError):
+            guard.check(self.obj, self.base)
 
     def test_drift_and_existing_enforcement(self):
         self.ep["vulMitigationRules"].append("runc-override-mitigation")
@@ -300,6 +510,11 @@ class DistributionTest(unittest.TestCase):
             subprocess.run([sys.executable, skill / "install.py", "--project", folder], check=True)
             linked = folder / ".agents/skills" / ROOT.name
             self.assertEqual(linked.resolve(), skill.resolve())
+            output = subprocess.check_output([sys.executable, linked / "scripts/mitigation.py",
+                                              "copy-fail-mitigation", "--version", "v0.10.7",
+                                              "--enforcer", "BPF"])
+            sockets = json.loads(output)["observe"]["BPF"]["bpfRawRules"]["network"]["sockets"]
+            self.assertEqual(sockets, [{"domains": ["alg"], "qualifiers": ["audit"]}])
             manifest = folder / "candidate.json"
             manifest.write_text(json.dumps(candidate()))
             command = [sys.executable, linked / "scripts/guard.py", manifest]

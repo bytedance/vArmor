@@ -15,13 +15,19 @@ Use a private temporary directory and clean JSON candidate (valid YAML). Render 
 python3 scripts/guard.py "$CANDIDATE" --baseline "$BASE" > "$REVIEW"
 ~~~
 
+For creates omit updateExistingWorkloads or set it false. For updates preserve the exact live setting, including omission. If rolloutWarning appears, review manager restart settings, target kind, downtime and ephemeral data loss with the owner before approval. Do not infer a restart from this flag on a rule update. Keep the separate Seccomp recreation check.
+
 Use a new review path and check exit status. Default is a new named VP observation (omit --baseline) or append to an observing policy. For existing policies choose at most one option:
 
 | Flag | Reviewed change |
 | --- | --- |
+| --observe-rule RULE --version TAG | Append only the mapped audit entries to an existing enforcing policy. Keep the original live JSON with UID for review. |
+| --replace-rule RULE --version TAG --original FILE | After sufficient review, compare current observation with the original snapshot, then remove only the temporary entries and append the built-in in one patch. |
 | --enforce-existing | Append built-ins without changing existing enforcement or audit flags |
 | --observe-together | Append and temporarily relax enforcement on a named-target VP with built-ins only |
 | --promote | Switch observed mitigations to enforcement without changing rules. After joint observation add --joint-original FILE with the original enforcing policy JSON. Required for mixed built-ins to verify UID and unchanged prior rules |
+
+For mapped changes use one rule at a time. Pass the current live policy as --baseline for both steps. For replacement, build the candidate from the original spec plus the built-in. Verify the same release, applicable Enforcers, prerequisites and no intervening drift. Stop if any match overlaps or remains uncertain. Manually compare wildcard paths, Service selectors, built-ins and AppArmor rules. The guard only detects some overlaps, including shared file permissions on identical BPF patterns across files and processes.
 
 For new Seccomp injection, including combined Enforcers, first check [effective filters](environment.md). Localhost injection can replace RuntimeDefault or a custom filter. A policy preview cannot detect that. Add --seccomp-reviewed only after verifying no protection loss or confirming an isolated test target with the user. Otherwise stop at a draft. No general third-party inventory is needed.
 
