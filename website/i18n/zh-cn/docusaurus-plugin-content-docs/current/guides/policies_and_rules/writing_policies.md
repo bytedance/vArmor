@@ -12,11 +12,28 @@ sidebar_position: 0
 
 ## 2. 准确选择工作负载 {#2-select-the-workload-precisely}
 
-首次使用命名空间级 `VarmorPolicy`。`spec.target.name` 和 `spec.target.selector` 二选一。内置 Kind 包括 Pod、Deployment、StatefulSet 和 DaemonSet。如需选择已注册到 Manager 构建中的自定义 Kind，请参阅[工作负载适配器示例](custom_workload_adapters.md#configure-the-webhook-and-write-a-policy)。`spec.target` 不可变；如需变更，请创建新策略。
+首次使用命名空间级 `VarmorPolicy`。`spec.target.name` 和 `spec.target.selector` 二选一。内置 Kind 包括 Pod、Deployment、StatefulSet 和 DaemonSet。`spec.target` 不可变；如需变更，请创建新策略。
 
 Deployment target 的 selector 匹配 Deployment 自身 metadata.labels，不只是 Pod template 的标签。目标还需设置 `sandbox.varmor.org/enable: "true"`。排查选择错误时同时检查控制器和生成的 Pod。
 
 VarmorClusterPolicy 优先于匹配的命名空间策略，判断结果前先检查集群策略，见[接口操作](../../getting_started/usage_instructions.md#interface-operations)。
+
+### 选择已注册的自定义 Kind {#target-a-registered-custom-kind}
+
+如果集群的 vArmor Manager 已注册 `Widget` 适配器，请在 `spec.target.kind` 中填写 Kind 名称，无需附加 API 组或版本。对于命名空间级 Widget，请在同一命名空间编写 `VarmorPolicy`：
+
+```yaml
+spec:
+  target:
+    kind: Widget
+    selector:
+      matchLabels:
+        app.kubernetes.io/instance: demo-widget
+```
+
+选择器匹配父 Widget 自身的 `metadata.labels`，而不是 Pod 模板中的标签。如果集群要求设置 Webhook 启用标签，也请将其加在父 Widget 上。对于已有的 Widget，请编辑父资源，让 vArmor 可以在准入时修改其模板。发布由 Widget Operator 负责。
+
+如需添加对新 Kind 的支持，请参阅[扩展 vArmor 以支持自定义工作负载](../development/workload_adapters.md)。
 
 ## 3. 从最小规则开始 {#3-start-with-the-smallest-rule-set}
 

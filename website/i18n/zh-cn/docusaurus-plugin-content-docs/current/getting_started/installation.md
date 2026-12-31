@@ -126,7 +126,7 @@ vArmor 只会对包含此 label 的 Workloads 开启沙箱防护。你可以使�
 <a id="配置变更-webhook-条目" />
 
 #### 配置变更 Webhook 条目 {#configure-mutating-webhook-entries}
-请使用均支持 `workloadAdapterConfig` 的 Helm Chart 和 Manager 镜像，例如同一源码版本中的 `manifests/varmor` Chart 和基于该版本构建的 Manager 镜像。即使替换 Manager 镜像，上文的 v0.10.7 Chart 也不会将此配置传给 Manager。
+要使用 `manager.workloadAdapterConfig`，请确保 Helm Chart 支持此配置项，且 Manager 镜像支持对应的 `--workloadAdapterConfig` 参数。建议使用来自同一发布版本或同一源码修订的 Helm Chart 和 Manager 镜像。
 
 使用 `manager.workloadAdapterConfig` 配置 `apps` 条目（Deployment、StatefulSet 和 DaemonSet）、`pod` 条目或已注册的自定义资源。自定义资源使用 `<api-group>/<plural-resource>` 作为键，例如 `widgets.example.com/widgets`，配置适用于该资源的所有已注册版本。Manager 在启动时读取配置。如果直接传入 `--workloadAdapterConfig`，请提供单个 YAML 或 JSON 文档。
 
@@ -143,10 +143,10 @@ vArmor 只会对包含此 label 的 Workloads 开启沙箱防护。你可以使�
 
 例如，`--set manager.workloadAdapterConfig.pod.enabled=false` 会关闭对 Pod CREATE 请求的直接修改。`apps` 条目仍可修改工作负载模板，策略校验也仍然启用。
 
-参阅 [Widget 完整示例](../guides/policies_and_rules/custom_workload_adapters.md)，了解如何把适配器编译到 Manager、编写策略并验证发布结果。
+参阅[工作负载适配器示例](../guides/development/workload_adapters.md)，了解如何把适配器编译到 Manager、编写策略并验证发布结果。
 
 #### 禁止重启存在的工作负载
-创建或删除策略时，`.spec.updateExistingWorkloads` 可触发已有 Deployment、StatefulSet 或 DaemonSet 目标的滚动更新。该字段不会更新 Pod 或自定义资源。以下安装选项控制 Manager 是否处理该策略字段，默认开启。
+创建或删除启用了 `.spec.updateExistingWorkloads` 的策略时，vArmor 可以异步修改匹配的 Deployment、StatefulSet 和 DaemonSet 的 Pod 模板。已有 Pod 何时被替换取决于工作负载的更新策略。该字段不会更新 Pod 或自定义资源目标。以下安装选项控制 Manager 是否处理该策略字段，默认开启。
 
 ```bash
 --set restartExistWorkloads.enabled=false
@@ -269,7 +269,7 @@ helm rollback varmor -n varmor
 * 筛选出以自定义资源为目标，或 `.spec.policy.enforcer` 中包含 AppArmor、Seccomp 或 NetworkProxy 的 VarmorPolicy/VarmorClusterPolicy。
 * 逐个处理 VarmorPolicy/VarmorClusterPolicy 和对应的工作负载
   * 先阻止重新注入，再移除策略中所有 enforcer 注入的设置。
-  * 当防护目标为自定义资源时，参照 [Widget 清理步骤](../guides/policies_and_rules/custom_workload_adapters.md#remove-injected-settings-before-deleting-the-policy)。
+  * 当防护目标为自定义资源时，参照 [Widget 清理步骤](../guides/development/workload_adapters.md#remove-injected-settings-before-deleting-the-policy)。
   * 当防护目标的类型为 Deployment, StatefulSet, DaemonSet 时
     * 恢复 Pod 模板并替换 Pod。
   * 当防护目标的类型为 Pod 时，使用未注入的清单重建 Pod。

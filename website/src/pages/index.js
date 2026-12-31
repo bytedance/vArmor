@@ -232,7 +232,7 @@ function Community() {
             </p>
             <Link
               className="button button--secondary"
-              to="https://github.com/bytedance/vArmor/blob/main/docs/guides/development.md">
+              to="https://github.com/bytedance/vArmor/blob/main/website/docs/guides/development/index.md">
               <Translate id="homepage.community.contributionGuide">Contribution Guide</Translate>
             </Link>
           </div>

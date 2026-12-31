@@ -122,7 +122,7 @@ vArmor will only enable sandbox protection for workloads that contain a specific
 ```
 
 #### Configure Mutating Webhook Entries
-Use a Helm chart and Manager image that both support `workloadAdapterConfig`, such as the `manifests/varmor` chart and a Manager image built from the same source revision. The v0.10.7 chart shown above does not pass this value to the Manager, even if you replace the Manager image.
+To use `manager.workloadAdapterConfig`, make sure the Helm chart supports this value and the Manager image supports the corresponding `--workloadAdapterConfig` flag. We recommend using the chart and Manager image from the same release or source revision.
 
 Use `manager.workloadAdapterConfig` to configure the `apps` entry (Deployment, StatefulSet, and DaemonSet), the `pod` entry, or a registered custom resource. Custom keys use `<api-group>/<plural-resource>`, such as `widgets.example.com/widgets`, and apply to all versions registered for that resource. The manager reads this configuration at startup. If you pass `--workloadAdapterConfig` directly, supply a single YAML or JSON document.
 
@@ -139,10 +139,10 @@ Overrides apply one field at a time:
 
 For example, `--set manager.workloadAdapterConfig.pod.enabled=false` disables direct Pod CREATE mutation. The `apps` entry can still mutate workload templates, and policy validation stays enabled.
 
-Follow the [Widget walkthrough](../guides/policies_and_rules/custom_workload_adapters.md) to compile an adapter into the manager, write a policy, and verify the rollout.
+Follow the [Workload Adapters walkthrough](../guides/development/workload_adapters.md) to compile an adapter into the Manager, write a policy, and verify the rollout.
 
 #### Disallow Restarting the Existing Workloads
-When a policy is created or deleted, `.spec.updateExistingWorkloads` can trigger a rolling update of existing targets of kind Deployment, StatefulSet, or DaemonSet. It does not roll Pods or custom resources. The installation switch below controls whether the manager honors the policy field. Default: enabled.
+When a policy with `.spec.updateExistingWorkloads` enabled is created or deleted, vArmor can patch the Pod templates of matching Deployments, StatefulSets, and DaemonSets asynchronously. The workload's update strategy determines when existing Pods are replaced. This field does not update Pod or custom resource targets. The installation switch below controls whether the Manager honors the policy field. Default: enabled.
 
 ```bash
 --set restartExistWorkloads.enabled=false
@@ -262,7 +262,7 @@ Before uninstalling vArmor, follow these steps:
 * Identify all VarmorPolicy/VarmorClusterPolicy objects that target custom resources or whose `.spec.policy.enforcer` contains AppArmor, Seccomp, or NetworkProxy.
 * Process each VarmorPolicy/VarmorClusterPolicy and its corresponding workloads one by one.
   * Stop reinjection before removing the settings injected by every enforcer in the policy.
-  * When the target is a custom resource, follow the [Widget cleanup](../guides/policies_and_rules/custom_workload_adapters.md#remove-injected-settings-before-deleting-the-policy).
+  * When the target is a custom resource, follow the [Widget cleanup](../guides/development/workload_adapters.md#remove-injected-settings-before-deleting-the-policy).
   * When the workloads' type is Deployment, StatefulSet, or DaemonSet,
     * Restore the Pod template and replace the Pods.
   * When the workloads' type is Pod, recreate the Pod from a clean manifest.

@@ -1,9 +1,12 @@
 ---
-sidebar_position: 4
+sidebar_position: 2
+sidebar_label: 工作负载适配器
 description: 注册自定义工作负载适配器，了解从准入到清理的完整策略流程。
 ---
 
-# 使用适配器保护自定义工作负载
+# 扩展 vArmor 以支持自定义工作负载
+
+本文面向需要添加新 Kind 支持的平台开发者。如果集群已支持要保护的 Kind，请参阅[编写策略](../policies_and_rules/writing_policies.md#target-a-registered-custom-kind)。
 
 本文使用命名空间级别的示例 CRD `Widget`，其 API 组为 `widgets.example.com`，资源复数名为 `widgets`。
 
@@ -95,6 +98,8 @@ func init() {
 ```go
 import _ "github.com/bytedance/vArmor/pkg/workload/adapters/widget"
 ```
+
+如果是刚克隆的仓库，请在构建镜像前从仓库根目录运行 `git submodule update --init --recursive`。Dockerfile 会运行 `make build-ebpf`，此步骤依赖 `vArmor-ebpf` 子模块。
 
 加入导入后构建 vArmor 镜像。例如，amd64 测试集群可使用 `make docker-build-varmor-amd64-dev`，arm64 集群可使用对应目标。让集群能够拉取该镜像，并配置 Helm Chart 使用它作为 Manager 镜像。所有 Manager 副本的镜像都应包含同一组适配器。
 
@@ -211,7 +216,7 @@ kubectl -n demo get pods -l app.kubernetes.io/instance=demo-widget -o yaml
 
 编辑**父 Widget**（例如修改 `worker` 镜像）。等子资源出现新模板后，按 Operator 的发布流程更新并检查替换后的 Pod。
 
-`updateExistingWorkloads` 仅适用于以 **Deployment、StatefulSet 或 DaemonSet** 为目标的策略。以 `Widget` 为目标的策略不会自动修改 Widget 或滚动更新其子 Deployment。
+`updateExistingWorkloads` 仅适用于以 **Deployment、StatefulSet 或 DaemonSet** 为目标的策略。创建或删除以 `Widget` 为目标的策略不会修改 Widget，也不会触发其子 Deployment 的发布。编辑父 Widget 时，如果它匹配某条策略，vArmor 仍可在准入阶段修改其 Pod 模板。
 
 ## 删除策略前清理注入设置 {#remove-injected-settings-before-deleting-the-policy}
 

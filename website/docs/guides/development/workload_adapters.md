@@ -1,9 +1,12 @@
 ---
-sidebar_position: 4
+sidebar_position: 2
+sidebar_label: Workload Adapters
 description: Register a custom workload adapter and follow a policy from admission through cleanup.
 ---
 
-# Protect a custom workload with an adapter
+# Extending vArmor to Support Custom Workloads
+
+This walkthrough is for platform developers adding support for a new Kind. If your cluster already supports the Kind you want to target, see [Writing Policies](../policies_and_rules/writing_policies.md#target-a-registered-custom-kind).
 
 This walkthrough uses `Widget`, a namespaced example CRD with API group `widgets.example.com` and plural resource `widgets`.
 
@@ -95,6 +98,8 @@ If you place this package in `pkg/workload/adapters/widget`, blank-import it in 
 ```go
 import _ "github.com/bytedance/vArmor/pkg/workload/adapters/widget"
 ```
+
+On a fresh clone, run `git submodule update --init --recursive` from the repository root before building the image. The Dockerfile runs `make build-ebpf`, which requires the `vArmor-ebpf` submodule.
 
 Build the vArmor image with that import, for example with `make docker-build-varmor-amd64-dev` for an amd64 test cluster (use the arm64 equivalent when needed). Make the image available to the cluster and configure the chart's Manager image to use it. Compile the same adapters into the image used by every Manager replica.
 
@@ -211,7 +216,7 @@ In the dry-run responses, stored Widget, child template, and new Pods, check for
 
 Edit the **parent Widget** (for example, change the `worker` image). Wait for the new child template, then follow the operator's rollout procedure and inspect the replacement Pods.
 
-`updateExistingWorkloads` applies only to **Deployment, StatefulSet, and DaemonSet** policy targets. A policy targeting `Widget` does not patch the Widget or roll its child Deployment.
+`updateExistingWorkloads` applies only to **Deployment, StatefulSet, and DaemonSet** policy targets. Creating or deleting a policy that targets `Widget` does not patch the Widget or trigger a rollout of its child Deployment. When you edit the parent Widget, vArmor can still mutate its Pod template at admission if it matches a policy.
 
 ## Remove injected settings before deleting the policy
 

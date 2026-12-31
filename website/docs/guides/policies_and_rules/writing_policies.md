@@ -13,11 +13,28 @@ Use [Enforcers](../enforcers/index.md) to map the requirement to a supported mec
 
 ## 2. Select the workload precisely
 
-Use a namespaced `VarmorPolicy` for the first policy. Choose either `spec.target.name` or `spec.target.selector`, not both. The built-in Kinds are Pod, Deployment, StatefulSet, and DaemonSet. To target a custom Kind registered in your manager build, follow the [workload adapter walkthrough](custom_workload_adapters.md#configure-the-webhook-and-write-a-policy). `spec.target` is immutable; changing it requires a new policy.
+Use a namespaced `VarmorPolicy` for the first policy. Choose either `spec.target.name` or `spec.target.selector`, not both. The built-in Kinds are Pod, Deployment, StatefulSet, and DaemonSet. `spec.target` is immutable; changing it requires a new policy.
 
 For a Deployment target, the selector matches the Deployment object's `metadata.labels`, not only the labels inside its Pod template. The selected workload must also opt in with `sandbox.varmor.org/enable: "true"`. Inspect both the controller and the generated Pods when diagnosing a mismatch.
 
 A cluster-scoped policy takes precedence over a matching namespaced policy. Check for an existing `VarmorClusterPolicy` before interpreting a local policy's results. See [Interface Operations](../../getting_started/usage_instructions.md#interface-operations).
+
+### Target a registered custom Kind
+
+If your cluster's vArmor Manager already has an adapter for `Widget`, use the bare Kind in `spec.target.kind`. For a namespaced Widget, write the `VarmorPolicy` in the same namespace:
+
+```yaml
+spec:
+  target:
+    kind: Widget
+    selector:
+      matchLabels:
+        app.kubernetes.io/instance: demo-widget
+```
+
+The selector matches the parent Widget's `metadata.labels`, not labels inside its Pod template. Put the webhook opt-in label on the parent too if your cluster requires one. For an existing Widget, edit the parent so admission can mutate its template. The Widget operator handles the rollout.
+
+To add support for a new Kind, see [Extending vArmor to Support Custom Workloads](../development/workload_adapters.md).
 
 ## 3. Start with the smallest rule set
 
