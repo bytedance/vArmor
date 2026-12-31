@@ -1,0 +1,17 @@
+name: ci-agent-files
+on:
+  pull_request:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  agent-files:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check agent instruction files
+        uses: vishwakulkarni/tidyagents@dbe5588da302841c5c19b493c673c9b61732cde0 # v0.4.0
+        with:
+          min-score: 80
